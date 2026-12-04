@@ -1020,7 +1020,7 @@ export function ReceivingPage({
               Enter a receiving gate to start counting
             </h2>
             <p className="mt-1 max-w-sm text-xs text-text-muted">
-              Type a gate name above (for example Mandalay Gate) to start counting packages.
+              Type a gate name above (for example North City Gate) to start counting packages.
             </p>
           </div>
         ) : editorReceivingsQuery.isLoading && packagesDraft.length === 0 ? (

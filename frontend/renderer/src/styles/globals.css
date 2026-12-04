@@ -774,9 +774,8 @@ body {
   font-family: var(--font-sans);
   /* Business software is read in volume — a size down means several more rows a screen. */
   font-size: 13px;
-  /* Prevent default browser selection drag on empty areas */
-  user-select: none;
-  -webkit-user-select: none;
+  user-select: text;
+  -webkit-user-select: text;
 }
 
 html,
@@ -821,26 +820,31 @@ select,
   }
 }
 
-/* Prevent accidental text selection across UI chrome (desktop feel) */
-button,
+/* Prevent accidental text selection across UI chrome */
+button:not(.select-text):not(.selectable-text),
 nav,
 aside,
-header,
 [role="tab"],
-[role="button"],
 th,
 .ui-chrome {
   user-select: none;
   -webkit-user-select: none;
 }
 
-/* Keep inputs, table data cells, numbers, and readable text explicitly selectable */
+/* Keep inputs, headings, table data cells, codes, and readable text explicitly selectable */
 input,
 textarea,
 td,
 p,
+h1,
+h2,
+h3,
+h4,
+h5,
+h6,
 code,
 pre,
+.select-text,
 .selectable-text {
   user-select: text;
   -webkit-user-select: text;

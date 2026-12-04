@@ -5,6 +5,7 @@ import { type Session } from "@renderer/lib/auth";
 import { fetchJson } from "@renderer/lib/queryClient";
 import { useWholesaleQuery } from "@renderer/components/features/wholesale/shared/useWholesaleQuery";
 import { useToast } from "@renderer/lib/useToast";
+import { hasTextSelection } from "@renderer/lib/selection";
 import { cn } from "@renderer/lib/utils";
 import { Button } from "@renderer/components/ui/Button";
 import { Modal } from "@renderer/components/ui/Modal";
@@ -73,6 +74,10 @@ import {
 import { CustomerDeliveriesList } from "./CustomerDeliveriesList";
 import { ChipsWithTotal } from "@renderer/components/features/wholesale/shared/ChipsWithTotal";
 import { ProductCell } from "@renderer/components/features/wholesale/shared/ProductCell";
+import {
+  GROUP_LABELS,
+  type ProductGroup,
+} from "@renderer/components/features/wholesale/shared/products";
 import {
   formatKyat,
   groupByDateDescending,
@@ -1749,6 +1754,22 @@ export function CustomerPage({
                                   <ProductCell
                                     stockCode={line.stock_code}
                                     displayCode={line.display_stock_code}
+                                    groups={
+                                      line.inventory_groups?.length
+                                        ? line.inventory_groups.map(
+                                            (g) =>
+                                              GROUP_LABELS[g as ProductGroup] ??
+                                              g,
+                                          )
+                                        : line.product_group &&
+                                            line.product_group !== "other"
+                                          ? [
+                                              GROUP_LABELS[
+                                                line.product_group as ProductGroup
+                                              ] ?? line.product_group,
+                                            ]
+                                          : undefined
+                                    }
                                     description={line.description}
                                   />
                                 </Td>
@@ -1774,17 +1795,23 @@ export function CustomerPage({
                                       {entry.supplier_name || "—"}
                                     </span>
                                     {onOpenOrder ? (
-                                      <Button
-                                        type="button"
-                                        variant="ghost"
-                                        size="sm"
-                                        onClick={() =>
-                                          onOpenOrder(entry.voucher_id)
-                                        }
-                                        className="mt-0.5 h-auto px-0 py-0 font-mono text-[11px] font-normal text-brand hover:underline"
+                                      <span
+                                        role="link"
+                                        tabIndex={0}
+                                        onClick={() => {
+                                          if (hasTextSelection()) return;
+                                          onOpenOrder(entry.voucher_id);
+                                        }}
+                                        onKeyDown={(e) => {
+                                          if (e.key === "Enter" || e.key === " ") {
+                                            e.preventDefault();
+                                            onOpenOrder(entry.voucher_id);
+                                          }
+                                        }}
+                                        className="select-text mt-0.5 cursor-pointer font-mono text-[11px] font-normal text-brand hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand rounded"
                                       >
                                         {entry.voucher_no}
-                                      </Button>
+                                      </span>
                                     ) : (
                                       <span className="mt-0.5 font-mono text-[11px] text-text-muted">
                                         {entry.voucher_no}
@@ -1905,9 +1932,9 @@ export function CustomerPage({
             nameLabel: "Customer name",
             phoneLabel: "Phone number",
             addressLabel: "Customer address",
-            namePlaceholder: "e.g. Ko Aung (Mandalay)",
+            namePlaceholder: "e.g. Ko Aung (North City)",
             phonePlaceholder: "e.g. 0912345678",
-            addressPlaceholder: "e.g. 84th St, Mandalay",
+            addressPlaceholder: "e.g. 84th St, North City",
           }}
           isEdit={isEditCustomerModalOpen}
           name={formName}

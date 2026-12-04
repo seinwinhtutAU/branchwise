@@ -89,7 +89,7 @@ def test_write_offs_count_by_reason_and_show_sets(db_session: Session):
 
 def test_contacts_give_phone_and_address_and_say_when_missing(db_session: Session):
     db_session.add_all([
-        WholesaleCustomer(name="Daw May", phone="0912345", address="Mandalay"),
+        WholesaleCustomer(name="Daw May", phone="0912345", address="North City"),
         WholesaleSupplier(name="Golden Factory", phone="", address=""),
     ])
     db_session.commit()
@@ -98,7 +98,7 @@ def test_contacts_give_phone_and_address_and_say_when_missing(db_session: Sessio
     customer = tools["get_wholesale_contacts"].invoke({"kind": "customer", "search": "May"})
     supplier = tools["get_wholesale_contacts"].invoke({"kind": "supplier"})
 
-    assert "Daw May: phone 0912345, address Mandalay" in customer
+    assert "Daw May: phone 0912345, address North City" in customer
     assert "Golden Factory: phone not recorded, address not recorded" in supplier
     assert tools["get_wholesale_contacts"].invoke({"kind": "driver"}) == 'kind must be "customer" or "supplier".'
 

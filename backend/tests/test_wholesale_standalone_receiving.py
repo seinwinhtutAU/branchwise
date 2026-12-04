@@ -470,7 +470,7 @@ def test_daily_receiving_endpoint_idempotent(
 
     first = authed_client.post(
         "/api/wholesale/receivings/daily",
-        json={"gate": "Mandalay Gate", "received_on": "2026-11-28", "total_packages": 1},
+        json={"gate": "North City Gate", "received_on": "2026-11-28", "total_packages": 1},
     )
     assert first.status_code == 200, first.text
     first_data = first.json()
@@ -478,7 +478,7 @@ def test_daily_receiving_endpoint_idempotent(
 
     second = authed_client.post(
         "/api/wholesale/receivings/daily",
-        json={"gate": "mandalay gate", "received_on": "2026-11-28", "total_packages": 3},
+        json={"gate": "north city gate", "received_on": "2026-11-28", "total_packages": 3},
     )
     assert second.status_code == 200, second.text
     second_data = second.json()
@@ -662,3 +662,134 @@ def test_linked_receiving_prefers_its_voucher_then_other_vouchers_at_same_gate(
     shipment = authed_client.post("/api/wholesale/shipments", json={"voucher_no": other_gate["voucher_no"], "supplier_name": "Supplier Alpha", "carrier_name": "Carrier", "sent_on": "2026-11-10", "total_packages": 1, "total_quantity_pairs": 6, "stops": [{"key": "gate-a", "stop_name": "Gate A", "is_gate": True, "arrived_packages": 1}]})
     assert shipment.status_code == 201, shipment.text
     assert other_gate["voucher_id"] in authed_client.get(eligible_url).json()["voucher_ids"]
+
+
+def test_correct_allocation_accepts_any_same_gate_voucher_even_without_product(
+    authed_client: TestClient, db_session: Session
+) -> None:
+    _seed_wholesale(db_session)
+    db_session.add(
+        WholesaleProduct(
+            stock_code="B2002",
+            description="Slipper",
+            product_group=ProductGroup.MAN,
+            product_groups=["man"],
+            default_unit=WholesaleUnit.SET,
+            default_unit_conversions={"pair": 1, "set": 6, "dozen": 12},
+            active=True,
+        )
+    )
+    db_session.commit()
+    with_product = _create_voucher(
+        authed_client,
+        supplier_name="Supplier Alpha",
+        voucher_date="2026-11-01",
+        receiving_gate="Gate A",
+        qty_sets=1,
+        color_breakdown="black1s",
+    )
+    without_product = authed_client.post(
+        "/api/wholesale/supplier-vouchers",
+        json={
+            "supplier_name": "Supplier Beta",
+            "voucher_date": "2026-11-02",
+            "receiving_gate": "Gate A",
+            "lines": [
+                {
+                    "stock_code": "B2002",
+                    "description": "Slipper",
+                    "product_group": "man",
+                    "inventory_groups": ["man"],
+                    "color_breakdown": "black1s",
+                    "quantity": 1,
+                    "unit": "set",
+                    "unit_conversions": {"pair": 1, "set": 6, "dozen": 12},
+                    "buying_price": 1000,
+                    "currency_code": "MMK",
+                }
+            ],
+        },
+    ).json()
+    other_gate = authed_client.post(
+        "/api/wholesale/supplier-vouchers",
+        json={
+            "supplier_name": "Supplier Beta",
+            "voucher_date": "2026-11-03",
+            "receiving_gate": "Gate B",
+            "lines": [
+                {
+                    "stock_code": "B2002",
+                    "description": "Slipper",
+                    "product_group": "man",
+                    "inventory_groups": ["man"],
+                    "color_breakdown": "black1s",
+                    "quantity": 1,
+                    "unit": "set",
+                    "unit_conversions": {"pair": 1, "set": 6, "dozen": 12},
+                    "buying_price": 1000,
+                    "currency_code": "MMK",
+                }
+            ],
+        },
+    ).json()
+    rec = authed_client.post(
+        "/api/wholesale/receivings",
+        json={
+            "gate": "Gate A",
+            "received_on": "2026-11-11",
+            "total_packages": 1,
+            "total_quantity_pairs": 0,
+            "total_unit": "set",
+        },
+    ).json()
+    pkg_id = rec["packages"][0]["package_id"]
+    upd = authed_client.put(
+        f"/api/wholesale/receivings/{rec['receiving_id']}/packages/batch",
+        json={
+            "packages": [
+                {
+                    "package_id": pkg_id,
+                    "opened": True,
+                    "received_on": "2026-11-11",
+                    "items": [
+                        {
+                            "stock_code": "A1001",
+                            "description": "Classic Sandal",
+                            "product_group": "man",
+                            "color_breakdown": "black2s",
+                            "quantity": 2,
+                            "unit": "set",
+                            "unit_conversions": {"pair": 1, "set": 6, "dozen": 12},
+                        }
+                    ],
+                }
+            ]
+        },
+    ).json()
+    item_id = upd["packages"][0]["items"][0]["item_id"]
+
+    eligible = authed_client.get(
+        f"/api/wholesale/receivings/items/{item_id}/eligible-vouchers"
+    )
+    assert eligible.status_code == 200
+    eligible_ids = set(eligible.json()["voucher_ids"])
+    assert with_product["voucher_id"] in eligible_ids
+    assert without_product["voucher_id"] in eligible_ids
+    assert other_gate["voucher_id"] not in eligible_ids
+
+    moved = authed_client.post(
+        f"/api/wholesale/receivings/items/{item_id}/allocation-corrections",
+        json={
+            "source_allocation_id": None,
+            "target_voucher_id": without_product["voucher_id"],
+            "colors": {"black": 6},
+            "reason": "Moved to another voucher at same gate",
+        },
+    )
+    assert moved.status_code == 200, moved.text
+    dest_summary = authed_client.get(
+        f"/api/wholesale/supplier-vouchers/{without_product['voucher_id']}/receiving-summary"
+    ).json()
+    assert dest_summary["total_received_pairs"] == 6
+    assert dest_summary["extra_items"][0]["stock_code"] == "A1001"
+

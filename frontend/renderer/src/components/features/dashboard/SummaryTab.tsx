@@ -339,8 +339,8 @@ export function SummaryTab({
     );
   }
 
-  if (data === null || !data.kpis) {
-    if (failed || data) {
+  if (data === null) {
+    if (failed) {
       return (
         <EmptyState
           icon={<DashboardIcon />}

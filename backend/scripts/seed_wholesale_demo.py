@@ -424,7 +424,7 @@ def colors_pairs(text: str, unit: WholesaleUnit) -> dict[str, int]:
 
 
 def _seed_transfers(db, branch: Branch, transfers: list[dict], *, dry_run: bool, actor_id: str) -> int:
-    """Goods moved from the Mawlamyine gate (not a warehouse) to the warehouse, some already
+    """Goods moved from the Harbor City gate (not a warehouse) to the warehouse, some already
     counted there and one still waiting for its count. Keyed by voucher, gate and destination."""
     vouchers = {v.voucher_no: v for v in db.query(SupplierVoucher).filter(SupplierVoucher.branch_id == branch.id).all()}
     have = {

@@ -28,7 +28,7 @@ const GATES_SUMMARY = {
   },
   gates: [
     {
-      gate: "Mandalay Gate",
+      gate: "North City Gate",
       receiving_count: 1,
       package_count: 1,
       opened_package_count: 1,
@@ -49,7 +49,7 @@ const RECEIVINGS = [
     voucher_no: null,
     supplier_id: null,
     supplier_name: "",
-    gate: "Mandalay Gate",
+    gate: "North City Gate",
     received_on: "2026-11-28",
     total_packages: 1,
     total_quantity_pairs: 0,
@@ -116,7 +116,7 @@ const PRODUCT_LIST = [
     in_warehouse_pairs: 0,
     waiting_at_gate_pairs: 9,
     warehouses: [],
-    gates: ["Mandalay Gate"],
+    gates: ["North City Gate"],
     sources: [
       {
         receiving_id: "rec-1",
@@ -124,7 +124,7 @@ const PRODUCT_LIST = [
         package_id: "pkg-1",
         package_no: 1,
         item_id: "item-1",
-        gate: "Mandalay Gate",
+        gate: "North City Gate",
         received_on: "2026-11-28",
         supplier_name: "",
         voucher_no: null,
@@ -180,14 +180,14 @@ const server = setupServer(
     HttpResponse.json([]),
   ),
   http.get(`${TEST_API_BASE_URL}/api/wholesale/places/recent`, () =>
-    HttpResponse.json({ gates: ["Mandalay Gate"], warehouses: ["Main Warehouse"] }),
+    HttpResponse.json({ gates: ["North City Gate"], warehouses: ["Main Warehouse"] }),
   ),
   http.get(`${TEST_API_BASE_URL}/api/wholesale/master-data/places/roles`, () =>
-    HttpResponse.json({ gates: ["Mandalay Gate"], warehouses: ["Main Warehouse"] }),
+    HttpResponse.json({ gates: ["North City Gate"], warehouses: ["Main Warehouse"] }),
   ),
   http.get(`${TEST_API_BASE_URL}/api/wholesale/stock-transfers/gate-pool`, () =>
     HttpResponse.json({
-      gate: "Mandalay Gate",
+      gate: "North City Gate",
       products: [
         {
           stock_code: "A1001",
@@ -206,7 +206,7 @@ const server = setupServer(
         {
           transfer_id: "TRF-001",
           source_kind: "gate",
-          from_location: "Mandalay Gate",
+          from_location: "North City Gate",
           to_location: "Main Warehouse",
           moved_on: "2026-11-28",
           status: "confirmed",
@@ -250,7 +250,7 @@ describe("ReceivingPage", () => {
 
     // 1. Home Overview: Gate directory + 2 KPI cards (Left to receive [products + qty], At Gate) + Daily Records
     await waitFor(() => {
-      expect(screen.getAllByText("Mandalay Gate").length).toBeGreaterThanOrEqual(1);
+      expect(screen.getAllByText("North City Gate").length).toBeGreaterThanOrEqual(1);
       expect(screen.getByText("Left to receive")).toBeInTheDocument();
       expect(screen.getByText("1 product")).toBeInTheDocument();
       expect(screen.getByText("2 sets")).toBeInTheDocument();
@@ -330,7 +330,7 @@ describe("ReceivingPage", () => {
     });
     expect(screen.queryByRole("button", { name: "Stock in warehouse" })).not.toBeInTheDocument();
     expect(screen.getByRole("combobox", { name: "Receiving gate" })).toHaveValue(
-      "Mandalay Gate",
+      "North City Gate",
     );
 
     // 4. Product popup & Left to receive in Colors
@@ -376,7 +376,7 @@ describe("ReceivingPage", () => {
     const user = userEvent.setup();
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const onBack = vi.fn();
-    render(<QueryClientProvider client={qc}><ToastContext.Provider value={vi.fn()}><GateStockInPage session={TEST_SESSION} gate="Mandalay Gate" onBack={onBack} /></ToastContext.Provider></QueryClientProvider>);
+    render(<QueryClientProvider client={qc}><ToastContext.Provider value={vi.fn()}><GateStockInPage session={TEST_SESSION} gate="North City Gate" onBack={onBack} /></ToastContext.Provider></QueryClientProvider>);
     expect(screen.getByRole("heading", { name: "Stock in warehouse" })).toBeInTheDocument();
     await user.click(await screen.findByRole("button", { name: "Stock in colors for A1001" }));
     await user.click(screen.getByRole("button", { name: "Black" }));
@@ -384,7 +384,7 @@ describe("ReceivingPage", () => {
     await user.clear(quantity);
     await user.type(quantity, "1");
     await user.click(screen.getByRole("button", { name: "Stock in warehouse" }));
-    await waitFor(() => expect(posted).toMatchObject({ source_kind: "gate", from_location: "Mandalay Gate", to_location: "Main Warehouse", lines: [{ stock_code: "A1001", color_breakdown: "black1s", unit: "set" }] }));
+    await waitFor(() => expect(posted).toMatchObject({ source_kind: "gate", from_location: "North City Gate", to_location: "Main Warehouse", lines: [{ stock_code: "A1001", color_breakdown: "black1s", unit: "set" }] }));
     await waitFor(() => expect(onBack).toHaveBeenCalled());
   });
 
@@ -395,7 +395,7 @@ describe("ReceivingPage", () => {
     }));
     const user = userEvent.setup();
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    render(<QueryClientProvider client={qc}><ToastContext.Provider value={vi.fn()}><GateStockInPage session={TEST_SESSION} gate="Mandalay Gate" onBack={vi.fn()} /></ToastContext.Provider></QueryClientProvider>);
+    render(<QueryClientProvider client={qc}><ToastContext.Provider value={vi.fn()}><GateStockInPage session={TEST_SESSION} gate="North City Gate" onBack={vi.fn()} /></ToastContext.Provider></QueryClientProvider>);
     await user.click(await screen.findByRole("button", { name: "Stock in colors for A1001" }));
     await user.click(screen.getByRole("button", { name: "Black" }));
     const gateInput = screen.getByRole("combobox", { name: "Gate" });
@@ -408,7 +408,7 @@ describe("ReceivingPage", () => {
   it("fills selected products without changing other product quantities", async () => {
     let posted: unknown;
     server.use(
-      http.get(`${TEST_API_BASE_URL}/api/wholesale/stock-transfers/gate-pool`, () => HttpResponse.json({ gate: "Mandalay Gate", products: [
+      http.get(`${TEST_API_BASE_URL}/api/wholesale/stock-transfers/gate-pool`, () => HttpResponse.json({ gate: "North City Gate", products: [
         { stock_code: "A1001", description: "Sandal", unit_conversions: { pair: 1, set: 6, dozen: 12 }, left_pairs: { black: 9 } },
         { stock_code: "B1001", description: "Shoe", unit_conversions: { pair: 1, set: 6, dozen: 12 }, left_pairs: { white: 12 } },
       ], transfers: [{ to_location: "Main Warehouse" }] })),
@@ -416,7 +416,7 @@ describe("ReceivingPage", () => {
     );
     const user = userEvent.setup();
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    render(<QueryClientProvider client={qc}><ToastContext.Provider value={vi.fn()}><GateStockInPage session={TEST_SESSION} gate="Mandalay Gate" onBack={vi.fn()} /></ToastContext.Provider></QueryClientProvider>);
+    render(<QueryClientProvider client={qc}><ToastContext.Provider value={vi.fn()}><GateStockInPage session={TEST_SESSION} gate="North City Gate" onBack={vi.fn()} /></ToastContext.Provider></QueryClientProvider>);
     await user.click(await screen.findByRole("checkbox", { name: "Select A1001" }));
     await user.click(screen.getByRole("button", { name: "Fill selected (1)" }));
     await user.click(screen.getByRole("button", { name: "Stock in warehouse" }));
@@ -426,7 +426,7 @@ describe("ReceivingPage", () => {
   it("shows warehouse history and keeps the stock-in draft across tabs", async () => {
     const user = userEvent.setup();
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    render(<QueryClientProvider client={qc}><ToastContext.Provider value={vi.fn()}><GateStockInPage session={TEST_SESSION} gate="Mandalay Gate" onBack={vi.fn()} /></ToastContext.Provider></QueryClientProvider>);
+    render(<QueryClientProvider client={qc}><ToastContext.Provider value={vi.fn()}><GateStockInPage session={TEST_SESSION} gate="North City Gate" onBack={vi.fn()} /></ToastContext.Provider></QueryClientProvider>);
     await user.click(await screen.findByRole("button", { name: "Fill all ready" }));
     await user.click(screen.getByRole("tab", { name: /Warehouse History/ }));
     expect(await screen.findByRole("columnheader", { name: "Warehouse" })).toBeInTheDocument();
@@ -441,7 +441,7 @@ describe("ReceivingPage", () => {
     server.use(http.get(`${TEST_API_BASE_URL}/api/wholesale/receivings/product-list`, () => HttpResponse.json(products)));
     const user = userEvent.setup();
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    render(<QueryClientProvider client={qc}><ToastContext.Provider value={vi.fn()}><ReceivingAllocationPage session={TEST_SESSION} gate="Mandalay Gate" onBack={vi.fn()} /></ToastContext.Provider></QueryClientProvider>);
+    render(<QueryClientProvider client={qc}><ToastContext.Provider value={vi.fn()}><ReceivingAllocationPage session={TEST_SESSION} gate="North City Gate" onBack={vi.fn()} /></ToastContext.Provider></QueryClientProvider>);
     expect(await screen.findByText("Page 1 of 2")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Next" }));
     expect(screen.getByText("Page 2 of 2")).toBeInTheDocument();
@@ -458,9 +458,9 @@ describe("ReceivingPage", () => {
     const user = userEvent.setup();
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const onOpenVoucher = vi.fn();
-    render(<QueryClientProvider client={qc}><ToastContext.Provider value={vi.fn()}><ReceivingAllocationPage session={TEST_SESSION} gate="Mandalay Gate" onBack={vi.fn()} onOpenVoucher={onOpenVoucher} /></ToastContext.Provider></QueryClientProvider>);
+    render(<QueryClientProvider client={qc}><ToastContext.Provider value={vi.fn()}><ReceivingAllocationPage session={TEST_SESSION} gate="North City Gate" onBack={vi.fn()} onOpenVoucher={onOpenVoucher} /></ToastContext.Provider></QueryClientProvider>);
     await user.click(await screen.findByRole("button", { name: /View allocation details for A1001/ }));
-    const voucherBtn = screen.getByRole("button", { name: "VCH-261128-0001" });
+    const voucherBtn = screen.getByRole("link", { name: "VCH-261128-0001" });
     expect(voucherBtn).toBeInTheDocument();
     await user.click(voucherBtn);
     expect(onOpenVoucher).toHaveBeenCalledWith("v-1");
@@ -474,7 +474,7 @@ describe("ReceivingPage", () => {
     server.use(http.get(`${TEST_API_BASE_URL}/api/wholesale/receivings/product-list`, () => HttpResponse.json([{ ...PRODUCT_LIST[0], sources: [source] }])));
     const user = userEvent.setup();
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    render(<QueryClientProvider client={qc}><ToastContext.Provider value={vi.fn()}><ReceivingAllocationPage session={TEST_SESSION} gate="Mandalay Gate" onBack={vi.fn()} /></ToastContext.Provider></QueryClientProvider>);
+    render(<QueryClientProvider client={qc}><ToastContext.Provider value={vi.fn()}><ReceivingAllocationPage session={TEST_SESSION} gate="North City Gate" onBack={vi.fn()} /></ToastContext.Provider></QueryClientProvider>);
     await user.click(await screen.findByRole("button", { name: /View allocation details for A1001/ }));
     expect(screen.getByText(/Color details unavailable/)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Assign" })).not.toBeInTheDocument();

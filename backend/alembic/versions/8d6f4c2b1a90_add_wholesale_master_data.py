@@ -101,8 +101,8 @@ def upgrade() -> None:
     )
     for table, names in (
         ("wholesale_cargo_companies", ["Apex Logistics", "Metro Freight", "Summit Express", "Oceanic Haulage"]),
-        ("wholesale_carriers", ["U Hla Myint", "Ko Zaw Lin", "Ma Khin Khin", "U Kyaw Thu"]),
-        ("wholesale_destinations", ["Yangon", "Mandalay", "Magway", "Mawlamyine", "Bago"]),
+        ("wholesale_carriers", ["Carrier One", "Carrier Two", "Carrier Three", "Carrier Four"]),
+        ("wholesale_destinations", ["Metro City", "North City", "West District", "Harbor City", "East Hub"]),
         ("wholesale_receiving_gates", ["Downtown Gate", "Market Street Gate", "Harbor Blvd Gate"]),
     ):
         op.bulk_insert(sa.table(table, sa.column("id", sa.String), sa.column("name", sa.String), sa.column("active", sa.Boolean)),

@@ -52,7 +52,7 @@ export function DestinationForm({
           <PlaceInput
             role={askKind && isGate ? "gate" : "stop"}
             label={<Required>Place</Required>}
-            placeholder="e.g. Yangon"
+            placeholder="e.g. Metro City"
             exclude={taken}
             value={stopName}
             onChange={setStopName}
@@ -65,7 +65,7 @@ export function DestinationForm({
               list="carriers"
               noun="carrier"
               label="Carried here by"
-              placeholder="e.g. U Hla Myint"
+              placeholder="e.g. Carrier One"
               value={carrierName}
               onChange={setCarrierName}
             />

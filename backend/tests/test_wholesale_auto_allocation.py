@@ -18,7 +18,7 @@ pytestmark = pytest.mark.usefixtures("all_places_are_warehouses")
 
 def _order(client: TestClient, colors: str, order_date: str, customer: str) -> dict:
     created = client.post("/api/wholesale/orders", json={
-        "customer_name": customer, "customer_phone": "09", "customer_address": "Yangon",
+        "customer_name": customer, "customer_phone": "09", "customer_address": "Metro City",
         "order_date": order_date,
         "lines": [{
             "stock_code": "A1001", "description": "Sandal", "product_group": "man",
@@ -109,7 +109,7 @@ def test_an_order_with_deliveries_cannot_be_cancelled(
 
     delivery = authed_client.post("/api/wholesale/inventory/deliveries/batch", json={
         "order_id": order["order_id"], "delivered_on": "2026-09-12",
-        "delivery_address": "Yangon", "note": "",
+        "delivery_address": "Metro City", "note": "",
         "lines": [{"stock_code": "A1001", "location": "Downtown Gate",
                    "color_breakdown": "black1s", "unit": "set"}],
     })

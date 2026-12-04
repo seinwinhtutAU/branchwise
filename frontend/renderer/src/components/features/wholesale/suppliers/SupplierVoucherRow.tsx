@@ -1,4 +1,5 @@
 import React from "react";
+import { hasTextSelection } from "@renderer/lib/selection";
 import { Button } from "@renderer/components/ui/Button";
 import { UsersIcon } from "@renderer/components/ui/icons";
 import { FloatingLayer } from "@renderer/components/features/wholesale/shared/ui";
@@ -154,7 +155,10 @@ export function SupplierVoucherRow({
       key={voucher.voucher_id}
       role="button"
       tabIndex={0}
-      onClick={() => onOpenVoucher?.(voucher.voucher_id)}
+      onClick={() => {
+        if (hasTextSelection()) return;
+        onOpenVoucher?.(voucher.voucher_id);
+      }}
       onKeyDown={(e) => {
         if (e.key === "Enter" || e.key === " ") {
           e.preventDefault();
@@ -166,7 +170,7 @@ export function SupplierVoucherRow({
       <span className="absolute inset-y-2 left-0 w-1 rounded-full bg-brand opacity-0 transition-opacity group-hover:opacity-100" />
       <div className="min-w-0 space-y-1">
         <div className="flex items-center gap-1.5">
-          <span className="font-mono text-xs font-bold text-brand">
+          <span className="select-text font-mono text-xs font-bold text-brand">
             {voucher.voucher_no}
           </span>
           {customerSummaries.length > 0 && (

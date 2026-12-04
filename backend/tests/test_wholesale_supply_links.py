@@ -54,7 +54,7 @@ def test_links_survive_editing_either_side(authed_client: TestClient, db_session
     assert updated.status_code == 200
     assert updated.json()["lines"][0]["for_orders"][0]["quantity_pairs"] == 12
 
-    edited_order = _order_payload() | {"customer_address": "Mandalay"}
+    edited_order = _order_payload() | {"customer_address": "North City"}
     assert authed_client.put(f"/api/wholesale/orders/{order['order_id']}", json=edited_order).status_code == 200
     line = authed_client.get("/api/wholesale/orders").json()[0]["lines"][0]
     assert [s["quantity_pairs"] for s in line["supplied_by"]] == [12]

@@ -12,7 +12,7 @@ PURCHASE_DF = pd.DataFrame(
         {
             "StockCode": "Crocs",
             "Description": "Crocs",
-            "Location": "Branch Alpha",
+            "Location": "BranchAlpha",
             "Quantity": 6.0,
             "UOM": "Each",
             "Buying_Price": 20050.0,
@@ -20,7 +20,7 @@ PURCHASE_DF = pd.DataFrame(
         {
             "StockCode": "e7214",
             "Description": "luofu",
-            "Location": "Branch Alpha",
+            "Location": "BranchAlpha",
             "Quantity": 6.0,
             "UOM": "Each",
             "Buying_Price": 31700.0,
@@ -34,7 +34,7 @@ def test_creates_purchase_header_and_lines(db_session: Session):
         db_session,
         PURCHASE_DF,
         branch_id=None,
-        location_raw="Branch Alpha",
+        location_raw="BranchAlpha",
         source_file="purchase.csv",
     )
     assert summary["purchase_lines_created"] == 2
@@ -49,7 +49,7 @@ def test_purchase_date_override_is_used_instead_of_today(db_session: Session):
         db_session,
         PURCHASE_DF,
         branch_id=None,
-        location_raw="Branch Alpha",
+        location_raw="BranchAlpha",
         source_file="purchase.csv",
         purchase_date=datetime.date(2026, 1, 15),
     )
@@ -77,7 +77,7 @@ def test_purchase_number_is_persisted(db_session: Session):
         db_session,
         PURCHASE_DF,
         branch_id=None,
-        location_raw="Branch Alpha",
+        location_raw="BranchAlpha",
         source_file="STR-000067-purchase-downtown-19-9-26.xlsx",
         purchase_number="STR-000067",
         purchase_date=datetime.date(2026, 9, 19),

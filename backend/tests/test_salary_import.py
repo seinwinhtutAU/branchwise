@@ -15,10 +15,10 @@ def _salary_file() -> bytes:
     with pd.ExcelWriter(output, engine="openpyxl") as writer:
         pd.DataFrame(
             [
-                {"Name": "Ma Phyo", "Shop": "Branch Alpha-3 (ThuKiTar)", "Salary": 300000, "Bonus": None},
-                {"Name": "Ma Mie", "Shop": "Branch Alpha-2", "Salary": 280000, "Bonus": 18000},
-                {"Name": "Ma Pan Pan", "Shop": "Branch Alpha-4", "Salary": 250000, "Bonus": 0},
-                {"Name": "Ma Hla", "Shop": "Branch Alpha-1", "Salary": 230000, "Bonus": None},
+                {"Name": "Staff A", "Shop": "BranchAlpha-3 (ThuKiTar)", "Salary": 300000, "Bonus": None},
+                {"Name": "Staff B", "Shop": "BranchAlpha-2", "Salary": 280000, "Bonus": 18000},
+                {"Name": "Staff C", "Shop": "BranchAlpha-4", "Salary": 250000, "Bonus": 0},
+                {"Name": "Staff D", "Shop": "BranchAlpha-1", "Salary": 230000, "Bonus": None},
             ]
         ).to_excel(writer, index=False, sheet_name="June.2026")
     return output.getvalue()
@@ -33,7 +33,7 @@ def test_daily_operation_cost_parses_salary_rows_and_preserves_original(
 ):
     branches = [
         Branch(id="westmall", name="WestMall", phone_number="", address=""),
-        Branch(id="central", name="CentralStore", phone_number="", address=""),
+        Branch(id="centralstore", name="CentralStore", phone_number="", address=""),
         Branch(id="ats", name="BranchAlpha", phone_number="", address=""),
         Branch(id="downtown", name="Downtown", phone_number="", address=""),
     ]
@@ -42,21 +42,21 @@ def test_daily_operation_cost_parses_salary_rows_and_preserves_original(
     client.app.dependency_overrides[get_current_app_user] = lambda: _current_user("test-user-id")
     try:
         payload = _salary_file()
-        response = upload_general(client, "Branch Alpha Salary.xlsx", payload, branch_id="ats")
+        response = upload_general(client, "BranchAlpha Salary.xlsx", payload, branch_id="ats")
         assert response.status_code == 200, response.text
         assert response.json()["salary_records_created"] == 4
 
         rows = db_session.query(SalaryRecord).order_by(SalaryRecord.branch).all()
         assert [(row.name, row.branch, float(row.salary), row.bonus) for row in rows] == [
-            ("Ma Pan Pan", "BranchAlpha", 250000.0, 0),
-            ("Ma Mie", "CentralStore", 280000.0, 18000),
-            ("Ma Hla", "Downtown", 230000.0, None),
-            ("Ma Phyo", "WestMall", 300000.0, None),
+            ("Staff C", "BranchAlpha", 250000.0, 0),
+            ("Staff B", "CentralStore", 280000.0, 18000),
+            ("Staff D", "Downtown", 230000.0, None),
+            ("Staff A", "WestMall", 300000.0, None),
         ]
         assert {row.branch: row.branch_id for row in rows} == {
             "WestMall": "westmall",
             "BranchAlpha": "ats",
-            "CentralStore": "central",
+            "CentralStore": "centralstore",
             "Downtown": "downtown",
         }
         assert response.content != payload
@@ -72,7 +72,7 @@ def test_salary_parser_normalizes_zawgyi_employee_names():
     output = BytesIO()
     with pd.ExcelWriter(output, engine="openpyxl") as writer:
         pd.DataFrame(
-            [{"Name": "ယုန္ျဖူ(က)ကတီပါ", "Shop": "Branch Alpha-3", "Salary": 300000, "Bonus": None}]
+            [{"Name": "ယုန္ျဖူ(က)ကတီပါ", "Shop": "BranchAlpha-3", "Salary": 300000, "Bonus": None}]
         ).to_excel(writer, index=False)
 
     from app.retail.services.salary_import import parse_salary_upload
@@ -84,8 +84,8 @@ def test_salary_parser_normalizes_zawgyi_employee_names():
 def test_salary_api_hides_other_branches_from_branch_scoped_user(client: TestClient, db_session):
     db_session.add_all(
         [
-            SalaryRecord(id="salary-westmall", import_batch_id="batch-1", branch_id="westmall", name="Ma Phyo", branch="WestMall", salary=300000, bonus=None, source_sheet="May", source_row=2),
-            SalaryRecord(id="salary-central", import_batch_id="batch-2", branch_id="central", name="Ma Mie", branch="CentralStore", salary=280000, bonus=18000, source_sheet="May", source_row=3),
+            SalaryRecord(id="salary-westmall", import_batch_id="batch-1", branch_id="westmall", name="Staff A", branch="WestMall", salary=300000, bonus=None, source_sheet="May", source_row=2),
+            SalaryRecord(id="salary-centralstore", import_batch_id="batch-2", branch_id="centralstore", name="Staff B", branch="CentralStore", salary=280000, bonus=18000, source_sheet="May", source_row=3),
         ]
     )
     db_session.commit()
@@ -96,7 +96,7 @@ def test_salary_api_hides_other_branches_from_branch_scoped_user(client: TestCli
         response = client.get("/api/salaries")
         assert response.status_code == 200, response.text
         assert response.json() == {
-            "rows": [{"Month": "May", "Name": "Ma Phyo", "Branch": "WestMall", "Salary": 300000, "Bonus": None}],
+            "rows": [{"Month": "May", "Name": "Staff A", "Branch": "WestMall", "Salary": 300000, "Bonus": None}],
             "total": 1,
         }
     finally:

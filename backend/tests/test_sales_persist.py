@@ -16,7 +16,7 @@ SALE_DF = pd.DataFrame(
             "LineID": "20260821-002-01",
             "StockCode": "U16085",
             "Description": "Maldini",
-            "Location": "Branch Alpha",
+            "Location": "BranchAlpha",
             "Selling_Price": 72500.0,
             "Qty": 1.0,
             "UOM": "Each",
@@ -33,7 +33,7 @@ SALE_DF = pd.DataFrame(
             "LineID": "20260821-002-02",
             "StockCode": "kknm",
             "Description": "Sunset",
-            "Location": "Branch Alpha",
+            "Location": "BranchAlpha",
             "Selling_Price": 27000.0,
             "Qty": 1.0,
             "UOM": "Each",
@@ -48,7 +48,7 @@ SALE_DF = pd.DataFrame(
 
 def test_creates_sale_header_and_lines(db_session: Session):
     summary = persist_sales(
-        db_session, SALE_DF, branch_id=None, location_raw="Branch Alpha", source_file="sale.csv"
+        db_session, SALE_DF, branch_id=None, location_raw="BranchAlpha", source_file="sale.csv"
     )
     assert summary["batch_id"]
     del summary["batch_id"]

@@ -395,24 +395,21 @@ def reconcile_receiving_allocations(
 
 
 def eligible_allocation_voucher_ids(db: Session, branch_id: str | None, item_id: str) -> dict:
-    """Return same-gate vouchers containing the received product for this item."""
+    """Return all vouchers at the same receiving gate as this receiving item."""
     row = (db.query(ReceivingItem, ReceivingPackage, Receiving)
            .join(ReceivingPackage, ReceivingPackage.id == ReceivingItem.package_id)
            .join(Receiving, Receiving.id == ReceivingPackage.receiving_id)
            .filter(ReceivingItem.id == item_id).first())
     if row is None or (branch_id is not None and row[2].branch_id != branch_id):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Receiving item not found")
-    item, _, receiving = row
+    _, _, receiving = row
     gate = (receiving.gate or "").strip().casefold()
     if not gate:
         return {"voucher_ids": []}
-    vouchers = (db.query(SupplierVoucher).options(selectinload(SupplierVoucher.lines))
+    vouchers = (db.query(SupplierVoucher)
                 .filter(SupplierVoucher.branch_id == receiving.branch_id).all())
     gates = _gate_set_for_vouchers(db, receiving.branch_id, vouchers)
-    code_map = stock_code_identity_map(db)
-    canon = _norm_code(item.stock_code, code_map)
-    return {"voucher_ids": [v.id for v in vouchers if gate in gates.get(v.id, set())
-            and any(_norm_code(line.stock_code, code_map) == canon for line in v.lines)]}
+    return {"voucher_ids": [v.id for v in vouchers if gate in gates.get(v.id, set())]}
 
 
 def _require_same_receiving_gate(db: Session, receiving: Receiving, voucher: SupplierVoucher) -> None:
@@ -448,8 +445,6 @@ def correct_receiving_allocation(
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Target voucher not found")
     _require_same_receiving_gate(db, receiving, voucher)
     line = next((line for line in voucher.lines if _norm_code(line.stock_code, code_map) == canon), None)
-    if line is None:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Target voucher does not contain this product")
     allocs = db.query(ReceivingVoucherAllocation).filter_by(receiving_item_id=item.id).all()
     source = next((a for a in allocs if a.id == source_allocation_id), None) if source_allocation_id else None
     if source_allocation_id and source is None:
@@ -483,7 +478,7 @@ def correct_receiving_allocation(
             db.delete(source)
     db.add(ReceivingVoucherAllocation(
         branch_id=receiving.branch_id, receiving_item_id=item.id, voucher_id=voucher.id,
-        voucher_line_id=line.id, stock_code=canon, quantity_pairs=sum(selected.values()),
+        voucher_line_id=line.id if line is not None else None, stock_code=canon, quantity_pairs=sum(selected.values()),
         color_breakdown=serialize_color_pairs(selected, item.unit_conversions), is_manual=True,
     ))
     db.flush()

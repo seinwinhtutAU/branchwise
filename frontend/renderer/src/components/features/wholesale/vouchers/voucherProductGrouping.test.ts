@@ -41,7 +41,7 @@ describe("voucherProductGrouping", () => {
         voucher_line_id: "l1",
         color_breakdown: "black1s",
         quantity_pairs: 6,
-        customer_name: "Ma Hla",
+        customer_name: "Staff D",
         selling_price: 15000,
         delivered_quantity_pairs: 6,
       }),
@@ -67,7 +67,7 @@ describe("voucherProductGrouping", () => {
 
     const expanded = expandGroupedProductRows(grouped);
     expect(expanded).toHaveLength(3);
-    expect(expanded[0].customer_name).toBe("Ma Hla");
+    expect(expanded[0].customer_name).toBe("Staff D");
     expect(expanded[0].delivered_quantity_pairs).toBe(6);
     expect(expanded[1].customer_name).toBe("Ko Aung");
     expect(expanded[2].customer_name).toBe("");

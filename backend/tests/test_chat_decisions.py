@@ -92,7 +92,7 @@ def _tools(db: Session, role: UserRole, branch_id: str | None = None):
 def test_the_tool_covers_retail_and_wholesale_for_an_admin_and_records_its_source(db_session: Session, monkeypatch):
     from app.models.branch import Branch
 
-    db_session.add(Branch(id="b1", name="WestMall", phone_number="09", address="Yangon"))
+    db_session.add(Branch(id="b1", name="WestMall", phone_number="09", address="Metro City"))
     db_session.commit()
     monkeypatch.setattr(
         "app.retail.services.chat.business_tools.cached_overview",
@@ -115,7 +115,7 @@ def test_a_retail_branch_account_sees_only_its_own_branch(db_session: Session, m
     from app.models.branch import Branch
 
     db_session.add_all(
-        [Branch(id="b1", name="WestMall", phone_number="09", address="Y"), Branch(id="b2", name="Bago", phone_number="09", address="B")]
+        [Branch(id="b1", name="WestMall", phone_number="09", address="Y"), Branch(id="b2", name="East Hub", phone_number="09", address="B")]
     )
     db_session.commit()
     monkeypatch.setattr(
@@ -126,19 +126,19 @@ def test_a_retail_branch_account_sees_only_its_own_branch(db_session: Session, m
 
     text = tools["get_decisions_now"].invoke({})
 
-    assert "Old stock at WestMall" in text and "Bago" not in text and "Wholesale" not in text
+    assert "Old stock at WestMall" in text and "East Hub" not in text and "Wholesale" not in text
 
 
 def test_the_products_behind_an_alert_are_listed_in_full(db_session: Session, monkeypatch):
     from app.models.branch import Branch
 
-    db_session.add(Branch(id="b1", name="WestMall", phone_number="09", address="Yangon"))
+    db_session.add(Branch(id="b1", name="WestMall", phone_number="09", address="Metro City"))
     db_session.commit()
     transfer = alert("warning", "inventory", "Move slow-moving stock to another branch") | {
         "id": "stock_allocation",
         "table": {
             "columns": [{"label": "Product"}, {"label": "In stock"}, {"label": "Selling branch"}, {"label": "Recommendation"}],
-            "rows": [[f"P{n} · sandal", "40", "Bago", "Transfer 12"] for n in range(30)],
+            "rows": [[f"P{n} · sandal", "40", "East Hub", "Transfer 12"] for n in range(30)],
         },
     }
     monkeypatch.setattr(
@@ -150,7 +150,7 @@ def test_the_products_behind_an_alert_are_listed_in_full(db_session: Session, mo
     text = tools["get_alert_products"].invoke({"kind": "transfer"})
 
     assert "Product | In stock | Selling branch | Recommendation" in text
-    assert "P0 · sandal | 40 | Bago | Transfer 12" in text and "P24" in text and "P25" not in text
+    assert "P0 · sandal | 40 | East Hub | Transfer 12" in text and "P24" in text and "P25" not in text
     assert "...and 5 more." in text
     assert tools["get_alert_products"].invoke({"kind": "nothing"}).startswith("Unknown kind 'nothing'")
     assert sources[-1].source_name == "get_alert_products"
@@ -159,7 +159,7 @@ def test_the_products_behind_an_alert_are_listed_in_full(db_session: Session, mo
 def test_an_alert_that_is_not_raised_says_so(db_session: Session, monkeypatch):
     from app.models.branch import Branch
 
-    db_session.add(Branch(id="b1", name="WestMall", phone_number="09", address="Yangon"))
+    db_session.add(Branch(id="b1", name="WestMall", phone_number="09", address="Metro City"))
     db_session.commit()
     monkeypatch.setattr(
         "app.retail.services.chat.business_tools.cached_overview",
@@ -272,7 +272,7 @@ def test_only_the_scopes_that_were_looked_at_are_followed_up(db_session: Session
 def test_the_assistant_can_snooze_and_drop_a_decision_but_only_this_list_changes(db_session: Session, monkeypatch):
     from app.models.branch import Branch
 
-    db_session.add(Branch(id="b1", name="WestMall", phone_number="09", address="Yangon"))
+    db_session.add(Branch(id="b1", name="WestMall", phone_number="09", address="Metro City"))
     db_session.commit()
     monkeypatch.setattr(
         "app.retail.services.chat.business_tools.cached_overview",

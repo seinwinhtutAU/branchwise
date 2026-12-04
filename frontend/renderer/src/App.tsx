@@ -335,7 +335,7 @@ const WORKSPACE_SECTION_IDS: Record<Workspace, Set<string>> = {
 // sign-in if they actually live in Wholesale.
 // The password every seeded account shares in development.
 // Eight characters because Neon Auth refuses anything shorter.
-const DEV_PASSWORD = "12345678";
+const DEV_PASSWORD = import.meta.env.DEV ? "12345678" : "";
 
 const SECTION_TITLES: Record<Section, string> = {
   dashboard: "Dashboard",
@@ -1130,9 +1130,7 @@ function App(): React.JSX.Element {
     e.preventDefault();
     setSubmitting(true);
     try {
-      const loginEmail = email.trim() || "admin@branchwise.app";
-      const loginPass = password || DEV_PASSWORD;
-      setSession(await signIn(loginEmail, loginPass));
+      setSession(await signIn(email, password));
     } catch (error) {
       showToast(
         "error",
@@ -1144,6 +1142,7 @@ function App(): React.JSX.Element {
   }
 
   async function handleDemoLogin(demoEmail: string): Promise<void> {
+    if (!import.meta.env.DEV || !DEV_PASSWORD) return;
     try {
       setSession(await signIn(demoEmail, DEV_PASSWORD));
     } catch (error) {
@@ -1304,7 +1303,7 @@ function App(): React.JSX.Element {
         onSubmit={handleSubmit}
         submitting={submitting}
         onDemoLogin={handleDemoLogin}
-        showDemoLogins={true}
+        showDemoLogins={import.meta.env.DEV}
       />
     );
   }
@@ -1825,7 +1824,7 @@ function App(): React.JSX.Element {
                         });
                       }}
                       onOpenVoucher={(voucherId) => {
-                        openRecord({ kind: "voucher", id: voucherId });
+                        openRecord({ kind: "voucher", id: voucherId, focus: "ordered" });
                       }}
                       onVoucherAction={(voucherId, focus) => {
                         openRecord({ kind: "voucher", id: voucherId, focus });
@@ -1844,7 +1843,7 @@ function App(): React.JSX.Element {
                       session={wholesaleSession ?? session}
                       initialTarget={receivingTarget}
                       onOpenVoucher={(voucherId) => {
-                        openRecord({ kind: "voucher", id: voucherId });
+                        openRecord({ kind: "voucher", id: voucherId, focus: "ordered" });
                       }}
                     />
                   </KeptPage>
@@ -1878,7 +1877,7 @@ function App(): React.JSX.Element {
                         openRecord({ kind: "order", id: orderId });
                       }}
                       onOpenVoucher={(voucherId) => {
-                        openRecord({ kind: "voucher", id: voucherId });
+                        openRecord({ kind: "voucher", id: voucherId, focus: "ordered" });
                       }}
                       onNewPurchase={(prefill) => {
                         openRecord({ kind: "newPurchase", prefill });

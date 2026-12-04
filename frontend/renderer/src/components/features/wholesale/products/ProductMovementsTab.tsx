@@ -1,4 +1,5 @@
 import React from "react";
+import { hasTextSelection } from "@renderer/lib/selection";
 import { cn } from "@renderer/lib/utils";
 import { Pill } from "@renderer/components/ui/Pill";
 import { Spinner } from "@renderer/components/ui/Spinner";
@@ -52,7 +53,10 @@ export function ProductMovementsTab({
             <div
               data-explain=""
               key={m.movement_id}
-              onClick={openTarget}
+              onClick={() => {
+                if (hasTextSelection()) return;
+                openTarget?.();
+              }}
               className={cn(
                 "group relative grid grid-cols-[minmax(0,0.9fr)_minmax(0,1.5fr)_minmax(0,1.3fr)] items-center gap-x-2 px-3 py-2.5 pl-4 transition-colors",
                 openTarget && "cursor-pointer hover:bg-brand-subtle",
@@ -73,7 +77,7 @@ export function ProductMovementsTab({
                   {refNo && (
                     <span
                       className={cn(
-                        "font-mono text-xs font-bold",
+                        "select-text font-mono text-xs font-bold",
                         openTarget ? "text-brand" : "text-text-secondary",
                       )}
                     >

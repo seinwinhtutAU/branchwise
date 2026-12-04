@@ -196,7 +196,7 @@ export function ShipmentMapCard({
                   label="Carried by"
                   bare
                   size="sm"
-                  placeholder="e.g. U Hla Myint"
+                  placeholder="e.g. Carrier One"
                   value={roadLink.carrier_name}
                   onChange={(carrier) =>
                     actions.onLinkChange(stop.stop_id, fromId, {
@@ -216,7 +216,7 @@ export function ShipmentMapCard({
                   label="Carried by"
                   bare
                   size="sm"
-                  placeholder="e.g. U Hla Myint"
+                  placeholder="e.g. Carrier One"
                   value={stop.carrier_name === "—" ? "" : stop.carrier_name}
                   onChange={(carrier) =>
                     actions.onStopChange(stop.stop_id, {

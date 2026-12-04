@@ -52,7 +52,7 @@ def test_customer_payment_busts_revenue_cache_and_isolates_cost(
     order_payload = {
         "customer_name": "Cache Customer",
         "customer_phone": "09-123",
-        "customer_address": "Yangon",
+        "customer_address": "Metro City",
         "order_date": str(date.today()),
         "lines": [
             {
@@ -193,7 +193,7 @@ def test_allocation_and_write_off_bust_inventory_cache(
     order_payload = {
         "customer_name": "Issue Customer",
         "customer_phone": "09-123",
-        "customer_address": "Yangon",
+        "customer_address": "Metro City",
         "order_date": str(date.today()),
         "lines": [
             {

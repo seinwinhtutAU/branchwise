@@ -5,8 +5,8 @@ from app.retail.services.purchase_import import OUTPUT_COLUMNS, extract_purchase
 
 SAMPLE = (
     "Stock Code,Description,Location,Bin,Quantity,UOM,Unit Cost\r\n"
-    "Crocs,Crocs,Branch Alpha,,6,Each,20050\r\n"
-    "e7214,luofu,Branch Alpha,,6,Each,31700\r\n"
+    "Crocs,Crocs,BranchAlpha,,6,Each,20050\r\n"
+    "e7214,luofu,BranchAlpha,,6,Each,31700\r\n"
 )
 
 

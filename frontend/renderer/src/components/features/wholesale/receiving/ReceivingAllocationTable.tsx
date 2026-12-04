@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from "react";
 import { type Session } from "@renderer/lib/auth";
+import { hasTextSelection } from "@renderer/lib/selection";
 import { Button } from "@renderer/components/ui/Button";
 import {
   ChevronDownIcon,
@@ -55,6 +56,59 @@ interface AllocationRow {
   suppliers: string[];
   customerPairs: Record<string, number>;
   companyPairs: number;
+  unlinkedPairs: number;
+}
+
+/** Summarizes the physical gate package(s) backing an allocation row. */
+function PackageSources({
+  targets,
+}: {
+  targets: CorrectionTarget[];
+}): React.JSX.Element {
+  const packages = new Map<
+    string,
+    {
+      pairs: number;
+      colors: Record<string, number>;
+      conversions?: CorrectionTarget["unitConversions"];
+    }
+  >();
+  for (const target of targets) {
+    const existing = packages.get(target.label) ?? {
+      pairs: 0,
+      colors: {},
+      conversions: target.unitConversions,
+    };
+    for (const [color, pairs] of Object.entries(target.colors)) {
+      existing.pairs += pairs;
+      existing.colors[color] = (existing.colors[color] ?? 0) + pairs;
+    }
+    packages.set(target.label, existing);
+  }
+  if (packages.size === 0) {
+    return (
+      <span className="text-xs text-text-muted">
+        Package details unavailable
+      </span>
+    );
+  }
+  return (
+    <div className="space-y-1.5 text-xs text-text-secondary">
+      {[...packages.entries()].map(([label, source]) => (
+        <div key={label}>
+          <p className="font-medium text-text-primary">{label}</p>
+          <p className="text-text-muted">
+            {Object.entries(source.colors)
+              .map(
+                ([color, pairs]) =>
+                  `${color}: ${formatSets(pairs, source.conversions)}`,
+              )
+              .join(", ")}
+          </p>
+        </div>
+      ))}
+    </div>
+  );
 }
 
 export function ReceivingAllocationTable({
@@ -99,6 +153,7 @@ export function ReceivingAllocationTable({
           suppliers: [],
           customerPairs: {},
           companyPairs: 0,
+          unlinkedPairs: 0,
         };
         row.received += src.quantity_pairs;
         row.unallocated += src.unmatched_pairs ?? 0;
@@ -117,7 +172,11 @@ export function ReceivingAllocationTable({
             available[color] = (available[color] ?? 0) - pairs;
           const supplierName = (allocation.supplier_name || "").trim();
           const namedCustomer = (allocation.customer_name || "").trim();
-          const customerLabel = namedCustomer || "Stock";
+          const customerLabel =
+            namedCustomer ||
+            (allocation.voucher_line_id === null
+              ? "Customer assignment pending"
+              : "Stock");
           if (supplierName && !row.suppliers.includes(supplierName)) {
             row.suppliers.push(supplierName);
           }
@@ -125,6 +184,8 @@ export function ReceivingAllocationTable({
             row.customerPairs[namedCustomer] =
               (row.customerPairs[namedCustomer] ?? 0) +
               (allocation.quantity_pairs ?? 0);
+          } else if (allocation.voucher_line_id === null) {
+            row.unlinkedPairs += allocation.quantity_pairs ?? 0;
           } else {
             row.companyPairs += allocation.quantity_pairs ?? 0;
           }
@@ -305,10 +366,6 @@ export function ReceivingAllocationTable({
                       <Td>
                         {row.allocations.length === 0 ? (
                           <span className="text-xs text-text-muted">—</span>
-                        ) : Object.keys(row.customerPairs).length === 0 ? (
-                          <span className="inline-flex items-center rounded-md bg-bg-subtle px-2 py-0.5 text-xs text-text-muted">
-                            Stock
-                          </span>
                         ) : (
                           <div className="space-y-0.5 text-xs">
                             {Object.entries(row.customerPairs)
@@ -316,20 +373,32 @@ export function ReceivingAllocationTable({
                               .map(([cust, pairs]) => (
                                 <div
                                   key={cust}
-                                  className="flex items-center justify-between gap-2"
+                                  className="flex items-center gap-1.5"
                                 >
-                                  <span className="truncate font-medium text-brand">
+                                  <span className="select-text truncate font-medium text-brand">
                                     {cust}
                                   </span>
-                                  <span className="whitespace-nowrap font-mono text-text-secondary">
+                                  <span className="select-text text-text-muted">-</span>
+                                  <span className="select-text whitespace-nowrap font-mono text-text-secondary">
                                     {formatSets(pairs, row.conversions)}
                                   </span>
                                 </div>
                               ))}
+                            {row.unlinkedPairs > 0 && (
+                              <div className="select-text text-[11px] font-medium text-warning">
+                                Customer assignment pending ·{" "}
+                                {formatSets(row.unlinkedPairs, row.conversions)}
+                              </div>
+                            )}
                             {row.companyPairs > 0 && (
-                              <div className="font-mono text-[11px] text-text-muted">
-                                + Stock ·{" "}
-                                {formatSets(row.companyPairs, row.conversions)}
+                              <div className="flex items-center gap-1.5">
+                                <span className="select-text truncate font-medium text-text-muted">
+                                  ATS
+                                </span>
+                                <span className="select-text text-text-muted">-</span>
+                                <span className="select-text whitespace-nowrap font-mono text-text-secondary">
+                                  {formatSets(row.companyPairs, row.conversions)}
+                                </span>
                               </div>
                             )}
                           </div>
@@ -413,6 +482,9 @@ export function ReceivingAllocationTable({
                                 <Th className="border-r-0">
                                   Colors &amp; quantities
                                 </Th>
+                                <Th className="border-r-0">
+                                  Receiving gate packages
+                                </Th>
                                 <Th aria-label="Actions" className="border-r-0" />
                               </Tr>
                             </Thead>
@@ -421,15 +493,26 @@ export function ReceivingAllocationTable({
                                 <Tr key={allocation.id}>
                                   <Td className="border-r-0 font-mono font-semibold">
                                     {onOpenVoucher ? (
-                                      <button
-                                        type="button"
-                                        onClick={() =>
-                                          onOpenVoucher(allocation.id)
-                                        }
-                                        className="cursor-pointer font-mono font-semibold text-brand hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand rounded"
+                                      <span
+                                        role="link"
+                                        tabIndex={0}
+                                        onClick={() => {
+                                          if (hasTextSelection()) return;
+                                          onOpenVoucher(allocation.id);
+                                        }}
+                                        onKeyDown={(e) => {
+                                          if (
+                                            e.key === "Enter" ||
+                                            e.key === " "
+                                          ) {
+                                            e.preventDefault();
+                                            onOpenVoucher(allocation.id);
+                                          }
+                                        }}
+                                        className="select-text cursor-pointer font-mono font-semibold text-brand hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand rounded"
                                       >
                                         {allocation.number}
-                                      </button>
+                                      </span>
                                     ) : (
                                       allocation.number
                                     )}
@@ -440,6 +523,11 @@ export function ReceivingAllocationTable({
                                       allocation.pairs,
                                       row.conversions,
                                     )}
+                                  </Td>
+                                  <Td className="border-r-0">
+                                    <PackageSources
+                                      targets={allocation.targets}
+                                    />
                                   </Td>
                                   <Td className="border-r-0 text-right">
                                     <Button
@@ -478,6 +566,11 @@ export function ReceivingAllocationTable({
                                         · Color details unavailable
                                       </span>
                                     )}
+                                  </Td>
+                                  <Td className="border-r-0">
+                                    <PackageSources
+                                      targets={row.unmatchedTargets}
+                                    />
                                   </Td>
                                   <Td className="border-r-0 text-right">
                                     {row.unmatchedTargets.length > 0 && (

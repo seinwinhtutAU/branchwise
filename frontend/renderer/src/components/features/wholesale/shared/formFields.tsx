@@ -5,7 +5,7 @@
 import { useEffect, useRef, useState } from "react";
 import { cn } from "@renderer/lib/utils";
 import { useDecimalText } from "@renderer/lib/decimalText";
-import { PlusIcon } from "@renderer/components/ui/icons";
+import { ChevronDownIcon, PlusIcon } from "@renderer/components/ui/icons";
 import { Input } from "@renderer/components/ui/Input";
 import { Spinner } from "@renderer/components/ui/Spinner";
 import { Textarea } from "@renderer/components/ui/Textarea";
@@ -195,6 +195,7 @@ export function SuggestInput({
   popupClassName,
   popupListClassName,
   matchPopupWidth = true,
+  showChevron = false,
   disabled = false,
 }: {
   label: React.ReactNode;
@@ -231,6 +232,8 @@ export function SuggestInput({
   popupListClassName?: string;
   /** Keeps the menu aligned to the input width unless this picker needs more room. */
   matchPopupWidth?: boolean;
+  /** Shows a clickable chevron icon so combobox fields look and toggle like a dropdown. */
+  showChevron?: boolean;
   /** Makes the text field and suggestion list read-only. */
   disabled?: boolean;
 }): React.JSX.Element {
@@ -351,6 +354,34 @@ export function SuggestInput({
         disabled={disabled || addingNew}
         endIcon={
           addingNew ? <Spinner className="h-3.5 w-3.5 text-brand" /> : undefined
+        }
+        endAction={
+          showChevron && !addingNew ? (
+            <button
+              type="button"
+              tabIndex={-1}
+              aria-label="Toggle options"
+              disabled={disabled}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => {
+                if (disabled) return;
+                if (open) {
+                  closePopup(true);
+                } else {
+                  setOpen(true);
+                  inputRef.current?.focus();
+                }
+              }}
+              className="rounded p-1 text-text-muted transition-colors hover:text-text-primary disabled:opacity-40"
+            >
+              <ChevronDownIcon
+                className={cn(
+                  "h-4 w-4 transition-transform duration-150",
+                  open && "rotate-180",
+                )}
+              />
+            </button>
+          ) : undefined
         }
         onChange={(event) => {
           onChange(event.target.value);

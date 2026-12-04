@@ -18,8 +18,8 @@ def _zero_selling_file() -> bytes:
             [
                 ["Zero Selling Process", None, None, None, None],
                 ["No", "Date", "Time", "Shop", "Category", "Reason"],
-                [1, "5.8.2026", 0.5, "Branch Alpha-3", "No stock", "Size not available"],
-                [2, "5.8.2026", 0.75, "Branch Alpha-3", "Price", "Too expensive"],
+                [1, "5.8.2026", 0.5, "BranchAlpha-3", "No stock", "Size not available"],
+                [2, "5.8.2026", 0.75, "BranchAlpha-3", "Price", "Too expensive"],
             ]
         ).to_excel(writer, index=False, header=False, sheet_name="Zero Selling")
     return output.getvalue()
@@ -55,7 +55,7 @@ def test_zero_selling_parser_normalizes_zawgyi_category_and_reason():
         pd.DataFrame(
             [
                 ["No", "Date", "Time", "Shop", "Category", "Reason"],
-                [1, "5.8.2026", 0.5, "Branch Alpha-3", "ျကိုးျကာနီမသာ‌ေ ရ", "ယုန္ျဖူ(က)ကတီပါ"],
+                [1, "5.8.2026", 0.5, "BranchAlpha-3", "ျကိုးျကာနီမသာ‌ေ ရ", "ယုန္ျဖူ(က)ကတီပါ"],
             ]
         ).to_excel(writer, index=False, header=False)
 

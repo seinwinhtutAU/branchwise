@@ -25,7 +25,7 @@ export function ProductCodeLabel({
   return (
     <span className={cn("inline-flex items-center gap-1.5 shrink-0", className)}>
       <span
-        className="font-mono font-bold text-[13px] text-text-primary tracking-tight"
+        className="select-text font-mono font-bold text-[13px] text-text-primary tracking-tight"
         title={shownCode !== primaryCode ? `Main code: ${primaryCode}` : undefined}
       >
         {shownCode}

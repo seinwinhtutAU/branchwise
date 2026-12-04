@@ -7,15 +7,15 @@ import pandas as pd
 from app.retail.services.pos_import import OUTPUT_COLUMNS, parse_pos_sale_export, parse_pos_sale_upload
 
 SAMPLE = (
-    "﻿Printed : 8/21/2026  7:10:05PM,Branch Alpha,,,,,,,,,,\r\n"
+    "﻿Printed : 8/21/2026  7:10:05PM,BranchAlpha,,,,,,,,,,\r\n"
     "Other Code,Stock Code,Description,Location,Price,Qty,UOM,Discount Amount,Amount,Net Amount,,\r\n"
     "Date,:,8/21/2026,,,,,,,,,\r\n"
     "Slip Number,:,2,Time,:,13:55:22,Counter,:,Counter1,UserID,:,Admin\r\n"
-    ',U16085,Maldini,Branch Alpha,"72,500.00",1.00,Each,0.00,"72,500.00","72,500.00",,\r\n'
+    ',U16085,Maldini,BranchAlpha,"72,500.00",1.00,Each,0.00,"72,500.00","72,500.00",,\r\n'
     '4.00,0.00,"72,500.00","72,500.00",,,,,,,,\r\n'
     "Slip Number,:,3,Time,:,14:31:13,Counter,:,Counter1,UserID,:,Admin\r\n"
-    ',71642,"Multi\nline",Branch Alpha,"15,500.00",1.00,Each,0.00,"15,500.00","15,500.00",,\r\n'
-    ',6217ke01,luofu,Branch Alpha,"34,500.00",2.00,Each,0.00,"69,000.00","69,000.00",,\r\n'
+    ',71642,"Multi\nline",BranchAlpha,"15,500.00",1.00,Each,0.00,"15,500.00","15,500.00",,\r\n'
+    ',6217ke01,luofu,BranchAlpha,"34,500.00",2.00,Each,0.00,"69,000.00","69,000.00",,\r\n'
     '3.00,0.00,"84,500.00","84,500.00",,,,,,,,\r\n'
     'Total ,:,2,(Slips),3.00,0.00,"157,000.00","157,000.00",,,,\r\n'
     ",Page -1 of 1,,,,,,,,,,\r\n"
@@ -83,15 +83,15 @@ def test_ambiguous_date_follows_file_wide_dmy_convention(tmp_path: Path):
     # one as DD/MM too — this is the exact bug seen on a real multi-day export where
     # ambiguous dates were silently parsed as month-first instead.
     multi_day_sample = (
-        "﻿Printed : 31/01/2026  7:10:05PM,Branch Alpha,,,,,,,,,,\r\n"
+        "﻿Printed : 31/01/2026  7:10:05PM,BranchAlpha,,,,,,,,,,\r\n"
         "Other Code,Stock Code,Description,Location,Price,Qty,UOM,Discount Amount,Amount,Net Amount,,\r\n"
         "Date,:,31/01/2026,,,,,,,,,\r\n"
         "Slip Number,:,1,Time,:,10:00:00,Counter,:,Counter1,UserID,:,Admin\r\n"
-        ',U16085,Maldini,Branch Alpha,"72,500.00",1.00,Each,0.00,"72,500.00","72,500.00",,\r\n'
+        ',U16085,Maldini,BranchAlpha,"72,500.00",1.00,Each,0.00,"72,500.00","72,500.00",,\r\n'
         '1.00,0.00,"72,500.00","72,500.00",,,,,,,,\r\n'
         "Date,:,09/02/2026,,,,,,,,,\r\n"
         "Slip Number,:,2,Time,:,11:00:00,Counter,:,Counter1,UserID,:,Admin\r\n"
-        ',71642,Multi,Branch Alpha,"15,500.00",1.00,Each,0.00,"15,500.00","15,500.00",,\r\n'
+        ',71642,Multi,BranchAlpha,"15,500.00",1.00,Each,0.00,"15,500.00","15,500.00",,\r\n'
         '1.00,0.00,"15,500.00","15,500.00",,,,,,,,\r\n'
         'Total ,:,2,(Slips),2.00,0.00,"88,000.00","88,000.00",,,,\r\n'
         ",Page -1 of 1,,,,,,,,,,\r\n"

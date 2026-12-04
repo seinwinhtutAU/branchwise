@@ -71,7 +71,7 @@ def test_development_can_set_a_branchs_date_formats_independently_of_other_branc
     authed_client: TestClient, db_session: Session
 ):
     westmall = Branch(name="WestMall", phone_number="000", address="TBD")
-    other = Branch(name="Branch Alpha", phone_number="000", address="TBD")
+    other = Branch(name="BranchAlpha", phone_number="000", address="TBD")
     db_session.add_all([westmall, other])
     db_session.flush()
     _make_development(db_session)

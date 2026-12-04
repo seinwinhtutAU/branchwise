@@ -13,7 +13,7 @@ from app.wholesale.schemas.orders import OrderIn, OrderLineIn
 from app.wholesale.schemas.inventory import DeliveryBatchIn, DeliveryBatchLineIn
 from app.wholesale.services.inventory import _lock_stock_codes, _free_delivery_colors, create_delivery_batch
 
-LOCATION = 'Regional Warehouse (Original)'
+LOCATION = 'Central Warehouse (Original)'
 
 def prepare(db, branch_id, payload):
     customer = db.get(WholesaleCustomer, payload.customer_id)

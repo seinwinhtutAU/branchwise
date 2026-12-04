@@ -11,26 +11,26 @@ from app.retail.models.stock_level import StockLevel
 from app.models.user import User, UserRole
 
 SALE_CSV = (
-    "﻿Printed : 8/21/2026  7:10:05PM,Branch Alpha,,,,,,,,,,\r\n"
+    "﻿Printed : 8/21/2026  7:10:05PM,BranchAlpha,,,,,,,,,,\r\n"
     "Other Code,Stock Code,Description,Location,Price,Qty,UOM,Discount Amount,Amount,Net Amount,,\r\n"
     "Date,:,8/21/2026,,,,,,,,,\r\n"
     "Slip Number,:,2,Time,:,13:55:22,Counter,:,Counter1,UserID,:,Admin\r\n"
-    ',U16085,Maldini,Branch Alpha,"72,500.00",1.00,Each,0.00,"72,500.00","72,500.00",,\r\n'
+    ',U16085,Maldini,BranchAlpha,"72,500.00",1.00,Each,0.00,"72,500.00","72,500.00",,\r\n'
     '1.00,0.00,"72,500.00","72,500.00",,,,,,,,\r\n'
 )
 
 PURCHASE_CSV = (
     "Stock Code,Description,Location,Bin,Quantity,UOM,Unit Cost\r\n"
-    "Crocs,Crocs,Branch Alpha,,6,Each,20050\r\n"
+    "Crocs,Crocs,BranchAlpha,,6,Each,20050\r\n"
 )
 
 INVENTORY_CSV = (
-    "﻿Printed : 8/21/2026  7:07:11PM,Branch Alpha,,,,,,,,,,,,,,\r\n"
+    "﻿Printed : 8/21/2026  7:07:11PM,BranchAlpha,,,,,,,,,,,,,,\r\n"
     'Stk. Code,Other Code,Description,Location,Bin,Category,Group,Brand,"On Hand \n'
     'Qty","POS Sales\n'
     ' Qty","Outstanding \n'
     'Qty",Total Qty,Cost,Price,Price Amount,Cost Amount\r\n'
-    '020-724000A,,Fashion,Branch Alpha,,,Lady,,4.00,0.00,0.00,4.00,"25,400.00","34,500.00","138,000.00","101,600.00"\r\n'
+    '020-724000A,,Fashion,BranchAlpha,,,Lady,,4.00,0.00,0.00,4.00,"25,400.00","34,500.00","138,000.00","101,600.00"\r\n'
 )
 
 

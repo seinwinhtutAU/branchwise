@@ -37,7 +37,7 @@ def _payload() -> dict:
     return {
         "customer_name": "Daw May",
         "customer_phone": "09-123",
-        "customer_address": "Yangon",
+        "customer_address": "Metro City",
         "order_date": "2026-09-13",
         "lines": [
             {
@@ -65,10 +65,10 @@ def test_customer_order_persists_updates_and_caps_payments(authed_client: TestCl
     assert order["total_amount"] == 216000
     assert order["order_status"] == "waiting_for_stock"
 
-    changed = _payload() | {"customer_address": "Mandalay"}
+    changed = _payload() | {"customer_address": "North City"}
     updated = authed_client.put(f"/api/wholesale/orders/{order['order_id']}", json=changed)
     assert updated.status_code == 200
-    assert updated.json()["customer_address"] == "Mandalay"
+    assert updated.json()["customer_address"] == "North City"
 
     payment = authed_client.post(
         f"/api/wholesale/orders/{order['order_id']}/payments",
@@ -670,7 +670,7 @@ def test_editing_an_order_with_a_stale_version_raises_instead_of_silently_overwr
         order_no="ORD-260913-9001",
         customer_name="Daw May",
         customer_phone="09-123",
-        customer_address="Yangon",
+        customer_address="Metro City",
         order_date=date(2026, 9, 13),
     )
     db_session.add(order)
@@ -941,7 +941,7 @@ def test_order_edit_respects_stock_aliases(
     order_res = authed_client.post("/api/wholesale/orders", json={
         "customer_name": "Alias Test Customer",
         "customer_phone": "09112233",
-        "customer_address": "Mandalay",
+        "customer_address": "North City",
         "order_date": "2026-09-15",
         "lines": [
             {
@@ -961,7 +961,7 @@ def test_order_edit_respects_stock_aliases(
     update_res = authed_client.put(f"/api/wholesale/orders/{order_id}", json={
         "customer_name": "Alias Test Customer",
         "customer_phone": "09112233",
-        "customer_address": "Mandalay Updated",
+        "customer_address": "North City Updated",
         "order_date": "2026-09-15",
         "lines": [
             {

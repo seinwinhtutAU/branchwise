@@ -84,7 +84,7 @@ def _world(client: TestClient, db: Session) -> Branch:
     db.commit()
 
     order = client.post("/api/wholesale/orders", json={
-        "customer_name": "Daw May", "customer_phone": "09", "customer_address": "Yangon",
+        "customer_name": "Daw May", "customer_phone": "09", "customer_address": "Metro City",
         "order_date": ORDER_DATE,
         "lines": [
             {"stock_code": "A1001", "description": "Sandal", "product_group": "man",
@@ -106,7 +106,7 @@ def _world(client: TestClient, db: Session) -> Branch:
                 json={"paid_on": "2026-09-15", "amount": 10000, "note": "Deposit"})
     # A second order, so the views have more than one row.
     client.post("/api/wholesale/orders", json={
-        "customer_name": "U Ba", "customer_phone": "09", "customer_address": "Mandalay",
+        "customer_name": "U Ba", "customer_phone": "09", "customer_address": "North City",
         "order_date": "2026-09-20",
         "lines": [{"stock_code": "A1001", "description": "Sandal", "product_group": "man",
                    "supplier_name": "", "color_breakdown": "black1s", "unit": "set",

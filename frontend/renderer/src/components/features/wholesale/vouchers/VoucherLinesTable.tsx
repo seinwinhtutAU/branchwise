@@ -812,20 +812,36 @@ export function VoucherLinesTable({
                     readOnly={readOnly}
                     display={
                       allocs.length === 0 ? (
-                        <span className="inline-flex items-center rounded-md bg-bg-subtle px-2 py-0.5 text-xs text-text-muted">
-                          Stock
-                        </span>
+                        line.quantity_pairs > 0 ? (
+                          <div className="flex items-center gap-1.5 text-xs">
+                            <span className="select-text truncate font-medium text-text-muted">
+                              ATS
+                            </span>
+                            <span className="select-text text-text-muted">-</span>
+                            <span className="select-text whitespace-nowrap font-mono text-text-secondary">
+                              {formatSets(
+                                line.quantity_pairs,
+                                line.unit_conversions,
+                              )}
+                            </span>
+                          </div>
+                        ) : (
+                          <span className="inline-flex items-center rounded-md bg-bg-subtle px-2 py-0.5 text-xs text-text-muted">
+                            ATS
+                          </span>
+                        )
                       ) : (
                         <div className="space-y-0.5 text-xs">
                           {allocs.map((a, idx) => (
                             <div
                               key={a.voucher_line_id ?? `c-${idx}`}
-                              className="flex items-center justify-between gap-2"
+                              className="flex items-center gap-1.5"
                             >
-                              <span className="font-medium text-brand truncate">
+                              <span className="select-text font-medium text-brand truncate">
                                 {a.customer_name}
                               </span>
-                              <span className="font-mono text-text-secondary whitespace-nowrap">
+                              <span className="select-text text-text-muted">-</span>
+                              <span className="select-text font-mono text-text-secondary whitespace-nowrap">
                                 {formatSets(
                                   colorQtyPairs(
                                     a.color_breakdown,
@@ -838,8 +854,17 @@ export function VoucherLinesTable({
                             </div>
                           ))}
                           {stockLeftPairs > 0 && (
-                            <div className="text-[11px] font-mono text-text-muted">
-                              + Stock · {formatSets(stockLeftPairs, line.unit_conversions)}
+                            <div className="flex items-center gap-1.5">
+                              <span className="select-text truncate font-medium text-text-muted">
+                                ATS
+                              </span>
+                              <span className="select-text text-text-muted">-</span>
+                              <span className="select-text font-mono text-text-secondary whitespace-nowrap">
+                                {formatSets(
+                                  stockLeftPairs,
+                                  line.unit_conversions,
+                                )}
+                              </span>
                             </div>
                           )}
                         </div>

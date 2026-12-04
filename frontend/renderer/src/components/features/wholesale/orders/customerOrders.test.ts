@@ -40,7 +40,7 @@ function order(overrides: Partial<CustomerOrder> = {}): CustomerOrder {
     order_no: "ORD-260913-0001",
     customer_name: "Daw May",
     customer_phone: "09-123",
-    customer_address: "Yangon",
+    customer_address: "Metro City",
     order_date: "2026-09-13",
     total_quantity_pairs: 10,
     delivered_quantity_pairs: 0,

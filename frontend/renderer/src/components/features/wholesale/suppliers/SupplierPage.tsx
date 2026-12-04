@@ -1777,7 +1777,7 @@ export function SupplierPage({
             addressLabel: "Supplier address",
             namePlaceholder: "e.g. Goody Supplier",
             phonePlaceholder: "e.g. +86 138 0000 0000",
-            addressPlaceholder: "e.g. No. 12, Apex Logistics Hub",
+            addressPlaceholder: "e.g. No. 12, Apex Freight Hub",
           }}
           isEdit={isEditSupplierModalOpen}
           name={formName}

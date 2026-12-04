@@ -317,8 +317,8 @@ export function AllBranchesSummaryTab({
   const url = dashboardUrl("all-summary", "", { period, dateFrom, dateTo, month });
   const { data, isRefreshing, failed, reload } = useUrlQuery<AllSummaryDashboardData>(url, session, "All branches summary");
 
-  if (!data || !data.kpis) {
-    if (failed || data) {
+  if (!data) {
+    if (failed) {
       return (
         <EmptyState
           icon={<DashboardIcon />}

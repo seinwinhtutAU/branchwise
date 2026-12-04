@@ -16,7 +16,7 @@ from app.services.dashboard import build_all_cost_dashboard, build_cost_dashboar
 
 
 def _branch(db: Session) -> Branch:
-    branch = Branch(id="b1", name="WestMall", phone_number="09", address="Yangon")
+    branch = Branch(id="b1", name="WestMall", phone_number="09", address="Metro City")
     db.add(branch)
     db.flush()
     return branch
@@ -132,7 +132,7 @@ def test_coverage_needs_a_salary_table_for_every_month_the_period_touches(db_ses
 
 def test_coverage_names_the_branches_that_lack_a_months_salary(db_session: Session):
     _branch(db_session)
-    db_session.add(Branch(id="b2", name="CentralStore", phone_number="09", address="Yangon"))
+    db_session.add(Branch(id="b2", name="CentralStore", phone_number="09", address="Metro City"))
     db_session.flush()
     _salary(db_session, "June.2026", 100, None, 1)  # WestMall only
 
@@ -241,7 +241,7 @@ def test_the_cost_dashboard_carries_the_breakdown_and_keeps_the_gross_figures(db
 
 def test_the_all_branches_cost_breakdown_names_the_branch_that_lacks_a_salary_table(db_session: Session):
     _branch(db_session)
-    db_session.add(Branch(id="b2", name="CentralStore", phone_number="09", address="Yangon"))
+    db_session.add(Branch(id="b2", name="CentralStore", phone_number="09", address="Metro City"))
     db_session.flush()
     _salary(db_session, "June.2026", 300000, None, 1)  # WestMall only
     db_session.commit()

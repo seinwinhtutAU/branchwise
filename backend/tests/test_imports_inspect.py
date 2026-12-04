@@ -10,15 +10,15 @@ from app.retail.services import staged_uploads
 
 PURCHASE_CSV = (
     "Stock Code,Description,Location,Bin,Quantity,UOM,Unit Cost\r\n"
-    "Crocs,Crocs,Branch Alpha,,6,Each,20050\r\n"
+    "Crocs,Crocs,BranchAlpha,,6,Each,20050\r\n"
 )
 
 SALE_CSV = (
-    "﻿Printed : 8/21/2026  7:10:05PM,Branch Alpha,,,,,,,,,,\r\n"
+    "﻿Printed : 8/21/2026  7:10:05PM,BranchAlpha,,,,,,,,,,\r\n"
     "Other Code,Stock Code,Description,Location,Price,Qty,UOM,Discount Amount,Amount,Net Amount,,\r\n"
     "Date,:,8/21/2026,,,,,,,,,\r\n"
     "Slip Number,:,2,Time,:,13:55:22,Counter,:,Counter1,UserID,:,Admin\r\n"
-    ',U16085,Maldini,Branch Alpha,"72,500.00",1.00,Each,0.00,"72,500.00","72,500.00",,\r\n'
+    ',U16085,Maldini,BranchAlpha,"72,500.00",1.00,Each,0.00,"72,500.00","72,500.00",,\r\n'
     '1.00,0.00,"72,500.00","72,500.00",,,,,,,,\r\n'
 )
 

@@ -201,7 +201,7 @@ def test_same_order_multi_stock_same_color_delivery_does_not_cross_subtract(
         json={
             "order_id": order["order_id"],
             "delivered_on": "2026-09-06",
-            "delivery_address": "Yangon",
+            "delivery_address": "Metro City",
             "note": "",
             "lines": [
                 {
@@ -230,7 +230,7 @@ def test_update_order_preserves_line_ids_allocations_and_write_offs(
         "/api/wholesale/orders",
         json={
             "customer_name": "U Ba",
-            "customer_address": "Yangon",
+            "customer_address": "Metro City",
             "order_date": "2026-09-05",
             "lines": [
                 {
@@ -266,7 +266,7 @@ def test_update_order_preserves_line_ids_allocations_and_write_offs(
         json={
             "version_id": latest_order["version_id"],
             "customer_name": "U Ba",
-            "customer_address": "Mandalay",
+            "customer_address": "North City",
             "order_date": "2026-09-05",
             "lines": [
                 {

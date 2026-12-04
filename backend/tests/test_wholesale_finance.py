@@ -24,7 +24,7 @@ def _order_payload() -> dict:
     return {
         "customer_name": "Daw May",
         "customer_phone": "09-123",
-        "customer_address": "Yangon",
+        "customer_address": "Metro City",
         "order_date": "2026-09-13",
         "lines": [{
             "stock_code": "A1001",
@@ -55,7 +55,7 @@ def test_customer_finance_reports_pairs_and_payment_status(
         colors=[{"color": "black", "qty": 13, "unit": "pair"}],
         quantity_pairs=13,
         location="Main gate",
-        delivery_address="Yangon",
+        delivery_address="Metro City",
         delivered_on=date(2026, 9, 14),
         note="",
         recorded_by_user_id="test-user-id",
@@ -103,7 +103,7 @@ def test_customer_payment_rejects_paid_pairs_above_delivered(
         colors=[],
         quantity_pairs=13,
         location="Main gate",
-        delivery_address="Yangon",
+        delivery_address="Metro City",
         delivered_on=date(2026, 9, 14),
         note="",
         recorded_by_user_id="test-user-id",

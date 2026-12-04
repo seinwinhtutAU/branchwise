@@ -78,21 +78,21 @@ def test_sequence_only_trailing_row_is_ignored():
     assert preview(b.getvalue(), 'stock.xlsx')['errors'] == []
 
 
-def test_mainwh_separate_from_regional(db_session):
+def test_secondary_warehouse_separate_from_central(db_session):
     user = SimpleNamespace(id='tester', branch_id=None)
-    regional = workbook()
-    p = preview(regional, 'regional.xlsx')
-    confirm(db_session, user, regional, 'regional.xlsx', date(2026,12,1), p['fingerprint'])
-    location = 'Main Warehouse (Original)'
-    data = workbook([[1,'MLM-001','MainWh item','Lady','old',17,'Pairs',100,200]])
-    p = preview(data, 'mlm.xlsx', location)
-    saved = confirm(db_session, user, data, 'mlm.xlsx', date(2026,12,1), p['fingerprint'], location)
+    central_wb = workbook()
+    p = preview(central_wb, 'central.xlsx')
+    confirm(db_session, user, central_wb, 'central.xlsx', date(2026,12,1), p['fingerprint'])
+    location = 'East Warehouse (Original)'
+    data = workbook([[1,'MLM-001','East warehouse item','Lady','old',17,'Pairs',100,200]])
+    p = preview(data, 'east.xlsx', location)
+    saved = confirm(db_session, user, data, 'east.xlsx', date(2026,12,1), p['fingerprint'], location)
     assert saved['location'] == location
     assert _available_pairs(db_session, None, 'MLM-001', location) == 17
     assert _available_pairs(db_session, None, 'MLM-001', LOCATION) == 0
     assert _available_pairs(db_session, None, '001-A', LOCATION) == 13
     with pytest.raises(HTTPException) as exc:
-        confirm(db_session, user, data, 'mlm.xlsx', date(2026,12,1), p['fingerprint'], location)
+        confirm(db_session, user, data, 'east.xlsx', date(2026,12,1), p['fingerprint'], location)
     assert exc.value.status_code == 409
 
 
@@ -101,7 +101,7 @@ def test_unsupported_warehouse_rejected():
 
 
 def test_blank_unit_uses_confirmed_pos_pair_rule_with_warning():
-    p = preview(workbook([[1,'A','desc','Lady','old',1,'',100,200]]), 'mlm.xlsx', 'Main Warehouse (Original)')
+    p = preview(workbook([[1,'A','desc','Lady','old',1,'',100,200]]), 'east.xlsx', 'East Warehouse (Original)')
     assert not p['errors']
     assert p['total_pairs'] == 1
     assert p['rows'][0]['unit'] == 'pair'

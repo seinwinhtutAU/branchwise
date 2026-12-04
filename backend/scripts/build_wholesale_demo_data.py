@@ -27,12 +27,12 @@ rnd = random.Random(2026)
 GOODY, LEK, PANDA, MALDINI, STAR = "Goody Factory", "Lek", "Panda Shoes", "Maldini", "Star Footwear"
 SHWE, AYAR, TIGER = "Apex Logistics", "Metro Freight", "Summit Express"
 MAW, MAG, MDY = "Downtown Gate", "Market Street Gate", "78th Street, North City"
-# Where goods are kept. Magway and Mandalay count at a gate that is itself a warehouse, so what
-# is counted there is in stock at once. The Mawlamyine gate is only a gate: goods counted there
+# Where goods are kept. West District and North City count at a gate that is itself a warehouse, so what
+# is counted there is in stock at once. The Harbor City gate is only a gate: goods counted there
 # are moved by hand to this warehouse (a few days later) before they can be given to a customer.
-WH = "Mawlamyine Warehouse"
+WH = "Harbor City Warehouse"
 STORE = {MAW: WH, MAG: MAG, MDY: MDY}
-CARRIERS = ["U Hla Myint", "Ko Zaw Lin", "Ma Khin Khin"]
+CARRIERS = ["Carrier One", "Carrier Two", "Carrier Three"]
 
 SUPPLIERS = {
     GOODY: ("09-5000-1111", "Bangkok", SHWE),
@@ -65,14 +65,14 @@ PRODUCTS = {
 CUSTOMERS = {
     "Customer Delta": ("555-0104", "River Road, Port Town", MAW),
     "Customer Alpha": ("555-0101", "100 Commercial Avenue, Suite 24", MAW),
-    "Ko Zin Min Htet": ("09-4500-77821", "Zeyar Thiri Market, Mawlamyine", MAW),
+    "Ko Zin Min Htet": ("09-4500-77821", "Zeyar Thiri Market, Harbor City", MAW),
     "Customer Gamma": ("555-0103", "Central Market, West District", MAG),
-    "U Tun Tun": ("09-7900-22334", "Main Rd, Magway", MAG),
-    "Daw Khin Sandar": ("09-7900-55190", "Lanmadaw St, Magway", MAG),
+    "U Tun Tun": ("09-7900-22334", "Main Rd, West District", MAG),
+    "Daw Khin Sandar": ("09-7900-55190", "Lanmadaw St, West District", MAG),
     "Customer Zeta": ("555-0106", "78th Street, North City", MDY),
-    "Ko Htoo Aung": ("09-4300-11220", "Zegyo Market, Mandalay", MDY),
-    "Daw Thida Win": ("09-4300-90417", "35th St, Mandalay", MDY),
-    "Ko Nyi Nyi": ("09-4300-66051", "Chan Mya Thazi, Mandalay", MDY),
+    "Ko Htoo Aung": ("09-4300-11220", "Zegyo Market, North City", MDY),
+    "Daw Thida Win": ("09-4300-90417", "35th St, North City", MDY),
+    "Ko Nyi Nyi": ("09-4300-66051", "Chan Mya Thazi, North City", MDY),
 }
 
 
@@ -153,19 +153,19 @@ for index, voucher_date in enumerate(voucher_days):
     shipment_entry = None
     if sent <= TODAY:
         shipment_no = ref("SHP", sent, counters)
-        at_yangon = sent + timedelta(days=rnd.randint(1, 3))
-        left_yangon = at_yangon + timedelta(days=rnd.randint(0, 2))
-        at_gate = left_yangon + timedelta(days=rnd.randint(2, 4))
+        at_metro_city = sent + timedelta(days=rnd.randint(1, 3))
+        left_metro_city = at_metro_city + timedelta(days=rnd.randint(0, 2))
+        at_gate = left_metro_city + timedelta(days=rnd.randint(2, 4))
         carrier = rnd.choice(CARRIERS)
         if index == len(voucher_days) - 5:
-            # Keep one recent shipment at the Yangon carrier for the alerts page.
-            left_yangon = TODAY + timedelta(days=30)
-            at_gate = left_yangon + timedelta(days=3)
+            # Keep one recent shipment at the Metro City carrier for the alerts page.
+            left_metro_city = TODAY + timedelta(days=30)
+            at_gate = left_metro_city + timedelta(days=3)
 
         legs = []
-        if at_yangon <= TODAY:
-            legs.append({"stop_name": "Yangon", "carrier_name": carrier, "packages_received": packages,
-                         "packages_sent": packages if left_yangon <= TODAY else 0})
+        if at_metro_city <= TODAY:
+            legs.append({"stop_name": "Metro City", "carrier_name": carrier, "packages_received": packages,
+                         "packages_sent": packages if left_metro_city <= TODAY else 0})
 
         # What each package holds: the goods laid end to end, one set at a time, and dealt
         # out as evenly as they go.
@@ -218,7 +218,7 @@ for index, voucher_date in enumerate(voucher_days):
                 by_code: dict[str, dict[str, int]] = defaultdict(lambda: defaultdict(int))
                 for code, colour in contents[i]:
                     by_code[code][colour] += 1
-                    if gate != MAW:  # the Mawlamyine gate is not a warehouse: the move brings it into stock
+                    if gate != MAW:  # the Harbor City gate is not a warehouse: the move brings it into stock
                         opened_stock.append((open_day, gate, code, colour, 1))
                 items = [{
                     "stock_code": code, "description": PRODUCTS[code][0], "group": PRODUCTS[code][1],
@@ -231,7 +231,7 @@ for index, voucher_date in enumerate(voucher_days):
             costs = [
                 {"cost_date": cost_day, "stage": cargo, "carrier": cargo, "kind": "Cargo fee",
                  "amount": CARGO_RATE[cargo] * packages, "note": ""},
-                {"cost_date": cost_day, "stage": "Yangon", "carrier": carrier, "kind": "Carrier fee",
+                {"cost_date": cost_day, "stage": "Metro City", "carrier": carrier, "kind": "Carrier fee",
                  "amount": 8000 * packages, "note": ""},
                 {"cost_date": cost_day, "stage": gate, "carrier": "Gate porters", "kind": "Porters",
                  "amount": rnd.choice([15000, 20000, 25000]), "note": ""},
@@ -259,7 +259,7 @@ for index, voucher_date in enumerate(voucher_days):
         "payments": payments,
     })
 
-# --- moving what was counted at the Mawlamyine gate to the warehouse ---------------------
+# --- moving what was counted at the Harbor City gate to the warehouse ---------------------
 
 transfers = []
 transfer_events: list[tuple[date, str, str, str, int]] = []  # (day, place, code, colour, sets) into / out of stock
@@ -427,7 +427,7 @@ master = {
     "places": [
         {"name": MAW, "is_warehouse": False}, {"name": WH, "is_warehouse": True},
         {"name": MAG, "is_warehouse": True}, {"name": MDY, "is_warehouse": True},
-        {"name": "Yangon", "is_warehouse": False},
+        {"name": "Metro City", "is_warehouse": False},
     ],
     "fee_types": ["Carrier fee", "Cargo fee", "Porters", "Gate handling", "Second trip", "Other"],
     "products": [{"stock_code": c, "description": p[0], "group": p[1], "default_unit": "set"} for c, p in PRODUCTS.items()],

@@ -34,7 +34,7 @@ type Result = {
 };
 
 export function DataMigration({ session }: { session: Session }) {
-  const [location, setLocation] = useState("Regional Warehouse (Original)");
+  const [location, setLocation] = useState("Central Warehouse (Original)");
   const [open, setOpen] = useState(false);
   const [file, setFile] = useState<File | null>(null);
   const [preview, setPreview] = useState<Preview | null>(null);
@@ -148,8 +148,8 @@ export function DataMigration({ session }: { session: Session }) {
                   setAck(false);
                 }}
               >
-                <option>Regional Warehouse (Original)</option>
-                <option>Main Warehouse (Original)</option>
+                <option>Central Warehouse (Original)</option>
+                <option>East Warehouse (Original)</option>
               </select>
             </label>
             <div className="flex flex-wrap items-center gap-3">

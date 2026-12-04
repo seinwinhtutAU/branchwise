@@ -1,4 +1,5 @@
 import React from "react";
+import { hasTextSelection } from "@renderer/lib/selection";
 import { cn } from "@renderer/lib/utils";
 
 /** One entry in a directory list: name, what is owed, address and a count. */
@@ -30,7 +31,10 @@ export function DirectoryRow({
       data-explain=""
       role="button"
       tabIndex={0}
-      onClick={onSelect}
+      onClick={() => {
+        if (hasTextSelection()) return;
+        onSelect();
+      }}
       onKeyDown={(e) => {
         if (e.key === "Enter" || e.key === " ") {
           e.preventDefault();
@@ -53,7 +57,7 @@ export function DirectoryRow({
         <div className="flex items-center gap-1.5">
           <span
             className={cn(
-              "font-bold truncate text-sm",
+              "select-text font-bold truncate text-sm",
               selected ? "text-brand" : "text-text-primary",
               inactive && "line-through text-text-muted",
             )}

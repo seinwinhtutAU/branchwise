@@ -100,9 +100,9 @@ def test_supplier_cascade_delete_clears_supplier_records_and_preserves_customer_
     branch = _branch(db_session)
     _set_user_role(db_session, UserRole.ADMIN, branch.id)
 
-    supp = WholesaleSupplier(name="Supplier A", phone="09-1", address="Yangon")
-    other_supp = WholesaleSupplier(name="Other Supplier", phone="09-2", address="Bago")
-    cust = WholesaleCustomer(name="Customer Keep", phone="09-3", address="Mandalay")
+    supp = WholesaleSupplier(name="Supplier A", phone="09-1", address="Metro City")
+    other_supp = WholesaleSupplier(name="Other Supplier", phone="09-2", address="East Hub")
+    cust = WholesaleCustomer(name="Customer Keep", phone="09-3", address="North City")
     db_session.add_all([supp, other_supp, cust])
     db_session.flush()
 
@@ -347,8 +347,8 @@ def test_customer_cascade_delete_clears_customer_records_and_preserves_vouchers(
     branch = _branch(db_session)
     _set_user_role(db_session, UserRole.ADMIN, branch.id)
 
-    cust = WholesaleCustomer(name="Customer B", phone="09-10", address="Bago")
-    supp = WholesaleSupplier(name="Supplier Keep", phone="09-11", address="Yangon")
+    cust = WholesaleCustomer(name="Customer B", phone="09-10", address="East Hub")
+    supp = WholesaleSupplier(name="Supplier Keep", phone="09-11", address="Metro City")
     db_session.add_all([cust, supp])
     db_session.flush()
 

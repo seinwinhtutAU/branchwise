@@ -12,7 +12,7 @@ INVENTORY_DF = pd.DataFrame(
         {
             "StockCode": "020-724000A",
             "Description": "Fashion",
-            "Location": "Branch Alpha",
+            "Location": "BranchAlpha",
             "Group": "Lady",
             "On_Hand_Qty": 4.0,
             "Buying_Price": 25400.0,
@@ -21,7 +21,7 @@ INVENTORY_DF = pd.DataFrame(
         {
             "StockCode": "05119-743500A",
             "Description": "LiLy",
-            "Location": "Branch Alpha",
+            "Location": "BranchAlpha",
             "Group": "Lady",
             "On_Hand_Qty": 5.0,
             "Buying_Price": 34800.0,
@@ -36,7 +36,7 @@ def test_creates_stock_level_snapshots(db_session: Session):
         db_session,
         INVENTORY_DF,
         branch_id=None,
-        location_raw="Branch Alpha",
+        location_raw="BranchAlpha",
         source_file="inventory.csv",
     )
     assert summary["stock_levels_created"] == 2

@@ -22,7 +22,7 @@ def _tools(db: Session, role: UserRole = UserRole.ADMIN):
 
 def _branches(db: Session) -> None:
     for branch_id, name in (("b1", "WestMall"), ("b2", "CentralStore")):
-        db.add(Branch(id=branch_id, name=name, phone_number="09", address="Yangon"))
+        db.add(Branch(id=branch_id, name=name, phone_number="09", address="Metro City"))
     db.flush()
 
 

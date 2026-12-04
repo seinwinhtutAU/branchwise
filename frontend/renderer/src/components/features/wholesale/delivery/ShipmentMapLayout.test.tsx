@@ -34,7 +34,7 @@ function makeShipment(): Shipment {
         stop_id: "stop-gate-1",
         parent_stop_id: null,
         leg_order: 1,
-        stop_name: "Mandalay Gate",
+        stop_name: "North City Gate",
         carrier_name: "Apex Logistics",
         packages_received: 2,
         packages_sent: 2,

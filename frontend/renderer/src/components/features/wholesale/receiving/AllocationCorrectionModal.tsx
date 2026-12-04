@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type Session } from "@renderer/lib/auth";
 import { fetchJson } from "@renderer/lib/queryClient";
@@ -69,37 +69,20 @@ export function AllocationCorrectionModal({
   const [sourceIndex, setSourceIndex] = useState(0);
   const target = alternatives[sourceIndex] ?? initialTarget;
   const [voucherSearch, setVoucherSearch] = useState("");
-  const [searchQuery, setSearchQuery] = useState("");
   const [voucherId, setVoucherId] = useState("");
-  useEffect(() => {
-    if (voucherId) return;
-    const timer = window.setTimeout(
-      () => setSearchQuery(voucherSearch.trim()),
-      250,
-    );
-    return () => window.clearTimeout(timer);
-  }, [voucherSearch, voucherId]);
   const [reason, setReason] = useState("");
   const [breakdown, setBreakdown] = useState("");
   const [saving, setSaving] = useState(false);
   const toast = useToast();
   const queryClient = useQueryClient();
   const vouchers = useQuery({
-    queryKey: [
-      ...WHOLESALE_QUERY_KEYS.vouchers,
-      "correction-search",
-      searchQuery,
-    ],
-    queryFn: () => {
-      const params = new URLSearchParams({
-        page_size: "200",
-        search: searchQuery,
-      });
-      return fetchJson<SupplierVoucherWire[]>(
-        `${SUPPLIER_VOUCHERS_URL}?${params}`,
+    queryKey: WHOLESALE_QUERY_KEYS.vouchers,
+    queryFn: ({ signal }) =>
+      fetchJson<SupplierVoucherWire[]>(
+        `${SUPPLIER_VOUCHERS_URL}?page_size=2000`,
         session,
-      );
-    },
+        signal,
+      ),
     select: vouchersFromWire,
   });
   const eligibleVouchers = useQuery({
@@ -114,20 +97,28 @@ export function AllocationCorrectionModal({
         session,
       ),
   });
-  const candidates = useMemo(
-    () =>
-      (vouchers.data ?? []).filter(
+  const candidates = useMemo(() => {
+    const eligibleIds = new Set(eligibleVouchers.data?.voucher_ids ?? []);
+    const targetCode = canonicalStockCode(target.stockCode).trim().toLowerCase();
+    const withMatch = (vouchers.data ?? [])
+      .filter(
         (v) =>
           v.voucher_id !== target.currentVoucherId &&
-          (eligibleVouchers.data?.voucher_ids ?? []).includes(v.voucher_id) &&
-          v.lines.some(
-            (l) =>
-              canonicalStockCode(l.stock_code).trim().toLowerCase() ===
-              canonicalStockCode(target.stockCode).trim().toLowerCase(),
-          ),
-      ),
-    [vouchers.data, eligibleVouchers.data, target],
-  );
+          eligibleIds.has(v.voucher_id),
+      )
+      .map((voucher) => ({
+        voucher,
+        hasProduct: voucher.lines.some(
+          (l) =>
+            canonicalStockCode(l.stock_code).trim().toLowerCase() ===
+            targetCode,
+        ),
+      }));
+    return [
+      ...withMatch.filter((entry) => entry.hasProduct),
+      ...withMatch.filter((entry) => !entry.hasProduct),
+    ];
+  }, [vouchers.data, eligibleVouchers.data, target.currentVoucherId, target.stockCode]);
 
   const amounts = colorPairs(
     breakdown,
@@ -215,7 +206,7 @@ export function AllocationCorrectionModal({
             </h3>
           </div>
           <div className="rounded-lg border border-border bg-bg-subtle/40 px-3 py-2.5">
-            <div className="font-mono text-sm font-semibold text-text-primary">
+            <div className="select-text font-mono text-sm font-semibold text-text-primary">
               {target.stockCode}
             </div>
             <div className="mt-1 text-xs text-text-secondary">
@@ -253,8 +244,9 @@ export function AllocationCorrectionModal({
           )}
           <SuggestInput
             label="Move to voucher"
-            placeholder="Search voucher number or supplier..."
+            placeholder="Select or search voucher number / supplier..."
             value={voucherSearch}
+            showChevron
             onChange={(value) => {
               setVoucherSearch(value);
               setVoucherId("");
@@ -262,8 +254,21 @@ export function AllocationCorrectionModal({
             disabled={
               saving || eligibleVouchers.isLoading || eligibleVouchers.isError
             }
-            suggestions={candidates.map((v) => ({
+            footer={
+              vouchers.isLoading ? (
+                <div className="px-3 py-2 text-xs text-text-muted">
+                  Loading vouchers...
+                </div>
+              ) : !candidates.length ? (
+                <div className="px-3 py-2 text-xs text-text-muted">
+                  No other vouchers at the same gate.
+                </div>
+              ) : undefined
+            }
+            suggestions={candidates.map(({ voucher: v, hasProduct }) => ({
               value: `${v.voucher_no} · ${v.supplier_name}`,
+              badge: hasProduct ? "Has product" : "Same gate",
+              searchText: `${v.voucher_no} ${v.supplier_name}`,
               onSelect: () => {
                 setVoucherSearch(`${v.voucher_no} · ${v.supplier_name}`);
                 setVoucherId(v.voucher_id);
@@ -284,7 +289,7 @@ export function AllocationCorrectionModal({
             !voucherId &&
             !candidates.length && (
               <p className="text-xs text-text-muted">
-                No matching voucher for this product at the same gate.
+                No other vouchers at the same gate.
               </p>
             )}
         </section>

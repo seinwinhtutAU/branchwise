@@ -9,7 +9,7 @@ function makeOrder(
   return {
     customer_name: "Customer A",
     customer_phone: "0912345678",
-    customer_address: "Yangon",
+    customer_address: "Metro City",
     order_date: "2026-11-04",
     order_status: "waiting_for_stock",
     total_quantity_pairs: 10,

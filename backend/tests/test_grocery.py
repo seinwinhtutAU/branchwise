@@ -49,7 +49,7 @@ def _seed_default_branch(db_session: Session):
                 id=DEFAULT_GROCERY_BRANCH_ID,
                 name="Demo Grocery",
                 phone_number="090000000",
-                address="Yangon",
+                address="Metro City",
             )
         )
         db_session.commit()

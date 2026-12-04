@@ -757,14 +757,14 @@ def test_places_list_starts_from_every_name_already_in_use(db_session: Session):
         total_quantity_pairs=6,
         total_unit=WholesaleUnit.SET,
         packages_sent_by_cargo=1,
-        stops=[ShipmentStop(leg_order=1, stop_name="yangon", carrier_name="D", packages_received=0), ShipmentStop(leg_order=2, stop_name="Main Gate ", carrier_name="", packages_received=0, is_gate=True)],
+        stops=[ShipmentStop(leg_order=1, stop_name="metro city", carrier_name="D", packages_received=0), ShipmentStop(leg_order=2, stop_name="Main Gate ", carrier_name="", packages_received=0, is_gate=True)],
     ))
     db_session.commit()
 
-    assert seed_places(db_session) == 2  # "Main Gate" (once, ignoring the stray space) and "yangon"
+    assert seed_places(db_session) == 2  # "Main Gate" (once, ignoring the stray space) and "metro city"
     assert seed_places(db_session) == 0  # nothing new the second time
     names = sorted(name for (name,) in db_session.query(WholesalePlace.name).all())
-    assert names == ["Main Gate", "yangon"]
+    assert names == ["Main Gate", "metro city"]
 
 
 def test_complete_delete_unused_product_and_aliases(authed_client: TestClient, db_session: Session):

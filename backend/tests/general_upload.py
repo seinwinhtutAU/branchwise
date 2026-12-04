@@ -12,10 +12,10 @@ def salary_workbook() -> bytes:
     with pd.ExcelWriter(output, engine="openpyxl") as writer:
         pd.DataFrame(
             [
-                {"Name": "Ma Phyo", "Shop": "Branch Alpha-3 (ThuKiTar)", "Salary": 300000, "Bonus": None},
-                {"Name": "Ma Mie", "Shop": "Branch Alpha-2", "Salary": 280000, "Bonus": 18000},
-                {"Name": "Ma Pan Pan", "Shop": "Branch Alpha-4", "Salary": 250000, "Bonus": 0},
-                {"Name": "Ma Hla", "Shop": "Branch Alpha-1", "Salary": 230000, "Bonus": None},
+                {"Name": "Staff A", "Shop": "BranchAlpha-3 (ThuKiTar)", "Salary": 300000, "Bonus": None},
+                {"Name": "Staff B", "Shop": "BranchAlpha-2", "Salary": 280000, "Bonus": 18000},
+                {"Name": "Staff C", "Shop": "BranchAlpha-4", "Salary": 250000, "Bonus": 0},
+                {"Name": "Staff D", "Shop": "BranchAlpha-1", "Salary": 230000, "Bonus": None},
             ]
         ).to_excel(writer, index=False, sheet_name="June.2026")
     return output.getvalue()

@@ -40,7 +40,7 @@ def _user(db: Session, branch_id: str) -> None:
 
 def _order_payload() -> dict:
     return {
-        "customer_name": "Daw May", "customer_phone": "09", "customer_address": "Yangon",
+        "customer_name": "Daw May", "customer_phone": "09", "customer_address": "Metro City",
         "order_date": "2026-09-13",
         "lines": [{"stock_code": "A1001", "description": "Sandal", "product_group": "man", "supplier_name": "Factory", "color_breakdown": "black2s", "unit": "set", "selling_price": 18000}],
     }
@@ -142,7 +142,7 @@ def test_customer_order_line_allocation_persists_and_is_returned_on_order_reads(
 
     updated = authed_client.put(
         f"/api/wholesale/orders/{order['order_id']}",
-        json=_order_payload() | {"customer_address": "Mandalay"},
+        json=_order_payload() | {"customer_address": "North City"},
     )
     assert updated.status_code == 200
     assert updated.json()["lines"][0]["allocated_quantity_pairs"] == 6
@@ -316,7 +316,7 @@ def test_customer_delivery_batch_records_multiple_products_together(
 
     delivery = authed_client.post("/api/wholesale/inventory/deliveries/batch", json={
         "order_id": order["order_id"], "delivered_on": "2026-09-13",
-        "delivery_address": "12 Strand Road, Yangon", "note": "Collected together",
+        "delivery_address": "12 Strand Road, Metro City", "note": "Collected together",
         "lines": [
             {"stock_code": "A1001", "location": "Gate", "color_breakdown": "black2s", "unit": "set"},
             {"stock_code": "A1002", "location": "Gate", "color_breakdown": "white1s", "unit": "set"},
@@ -325,7 +325,7 @@ def test_customer_delivery_batch_records_multiple_products_together(
 
     assert delivery.status_code == 201
     assert {row["stock_code"] for row in delivery.json()} == {"A1001", "A1002"}
-    assert {row["delivery_address"] for row in delivery.json()} == {"12 Strand Road, Yangon"}
+    assert {row["delivery_address"] for row in delivery.json()} == {"12 Strand Road, Metro City"}
     order_after = authed_client.get(f"/api/wholesale/orders/{order['order_id']}").json()
     assert order_after["delivered_quantity_pairs"] == 18
     assert order_after["order_status"] == "fulfilled"
@@ -472,7 +472,7 @@ def test_stock_records_split_shipment_stage_and_received_stock(
         total_quantity_pairs=24,
         total_unit=WholesaleUnit.SET,
         packages_sent_by_cargo=2,
-        stops=[ShipmentStop(leg_order=1, stop_name="Yangon", carrier_name="Truck", packages_received=2), ShipmentStop(leg_order=2, stop_name="Gate", carrier_name="", packages_received=0, is_gate=True)],
+        stops=[ShipmentStop(leg_order=1, stop_name="Metro City", carrier_name="Truck", packages_received=2), ShipmentStop(leg_order=2, stop_name="Gate", carrier_name="", packages_received=0, is_gate=True)],
     )
     db_session.add_all([voucher, shipment])
     db_session.commit()
@@ -519,7 +519,7 @@ def test_delivery_requires_the_stock_to_be_allocated_first(
 
     refused = authed_client.post("/api/wholesale/inventory/deliveries/batch", json={
         "order_id": order["order_id"], "delivered_on": "2026-09-13",
-        "delivery_address": "Yangon", "note": "",
+        "delivery_address": "Metro City", "note": "",
         "lines": [
             {"stock_code": "A1001", "location": "Gate",
              "color_breakdown": "black1s", "unit": "set"},
@@ -531,7 +531,7 @@ def test_delivery_requires_the_stock_to_be_allocated_first(
     _allocate(authed_client, order, "black1s")
     allowed = authed_client.post("/api/wholesale/inventory/deliveries/batch", json={
         "order_id": order["order_id"], "delivered_on": "2026-09-13",
-        "delivery_address": "Yangon", "note": "",
+        "delivery_address": "Metro City", "note": "",
         "lines": [
             {"stock_code": "A1001", "location": "Gate",
              "color_breakdown": "black1s", "unit": "set"},
@@ -555,7 +555,7 @@ def test_delivery_still_cannot_pass_what_the_customer_is_owed(
 
     too_much = authed_client.post("/api/wholesale/inventory/deliveries/batch", json={
         "order_id": order["order_id"], "delivered_on": "2026-09-13",
-        "delivery_address": "Yangon", "note": "",
+        "delivery_address": "Metro City", "note": "",
         "lines": [
             {"stock_code": "A1001", "location": "Gate",
              "color_breakdown": "black3s", "unit": "set"},
@@ -582,7 +582,7 @@ def test_order_line_reports_what_has_been_delivered_by_color(
 
     delivery = authed_client.post("/api/wholesale/inventory/deliveries/batch", json={
         "order_id": order["order_id"], "delivered_on": "2026-09-13",
-        "delivery_address": "Yangon", "note": "",
+        "delivery_address": "Metro City", "note": "",
         "lines": [
             {"stock_code": "A1001", "location": "Gate",
              "color_breakdown": "black1s", "unit": "set"},
@@ -616,7 +616,7 @@ def test_delivery_bumps_order_version_and_records_audit(
     batch = authed_client.post("/api/wholesale/inventory/deliveries/batch", json={
         "order_id": order_id,
         "delivered_on": "2026-09-14",
-        "delivery_address": "Yangon",
+        "delivery_address": "Metro City",
         "note": "",
         "lines": [
             {"stock_code": "A1001", "location": "Gate", "color_breakdown": "black1s", "unit": "set"},
@@ -677,7 +677,7 @@ def test_delivery_batch_can_take_one_product_from_two_locations(
     def batch(lines: list[dict]):
         return authed_client.post("/api/wholesale/inventory/deliveries/batch", json={
             "order_id": order["order_id"], "delivered_on": "2026-09-14",
-            "delivery_address": "Yangon", "note": "", "lines": lines,
+            "delivery_address": "Metro City", "note": "", "lines": lines,
         })
 
     same_place_twice = batch([

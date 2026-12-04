@@ -9,33 +9,33 @@ from app.models.user import User, UserRole
 
 # Sales: one good row (Qty=1), one bad row (Qty=0 — below the minimum of 1)
 SALE_CSV = (
-    "﻿Printed : 8/21/2026  7:10:05PM,Branch Alpha,,,,,,,,,,\r\n"
+    "﻿Printed : 8/21/2026  7:10:05PM,BranchAlpha,,,,,,,,,,\r\n"
     "Other Code,Stock Code,Description,Location,Price,Qty,UOM,Discount Amount,Amount,Net Amount,,\r\n"
     "Date,:,8/21/2026,,,,,,,,,\r\n"
     "Slip Number,:,2,Time,:,13:55:22,Counter,:,Counter1,UserID,:,Admin\r\n"
-    ',U16085,Maldini,Branch Alpha,"72,500.00",1.00,Each,0.00,"72,500.00","72,500.00",,\r\n'
+    ',U16085,Maldini,BranchAlpha,"72,500.00",1.00,Each,0.00,"72,500.00","72,500.00",,\r\n'
     '1.00,0.00,"72,500.00","72,500.00",,,,,,,,\r\n'
     "Slip Number,:,3,Time,:,14:00:00,Counter,:,Counter1,UserID,:,Admin\r\n"
-    ',U16086,BadRow,Branch Alpha,"1,000.00",0.00,Each,0.00,"0.00","0.00",,\r\n'
+    ',U16086,BadRow,BranchAlpha,"1,000.00",0.00,Each,0.00,"0.00","0.00",,\r\n'
     '0.00,0.00,"0.00","0.00",,,,,,,,\r\n'
 )
 
 # Purchase: one good row, one bad row (negative Buying_Price)
 PURCHASE_CSV = (
     "Stock Code,Description,Location,Bin,Quantity,UOM,Unit Cost\r\n"
-    "Crocs,Crocs,Branch Alpha,,6,Each,20050\r\n"
-    "Bad,Bad,Branch Alpha,,1,Each,-5\r\n"
+    "Crocs,Crocs,BranchAlpha,,6,Each,20050\r\n"
+    "Bad,Bad,BranchAlpha,,1,Each,-5\r\n"
 )
 
 # Inventory: one good row, one bad row (negative On Hand Qty)
 INVENTORY_CSV = (
-    "﻿Printed : 8/21/2026  7:07:11PM,Branch Alpha,,,,,,,,,,,,,,\r\n"
+    "﻿Printed : 8/21/2026  7:07:11PM,BranchAlpha,,,,,,,,,,,,,,\r\n"
     'Stk. Code,Other Code,Description,Location,Bin,Category,Group,Brand,"On Hand \n'
     'Qty","POS Sales\n'
     ' Qty","Outstanding \n'
     'Qty",Total Qty,Cost,Price,Price Amount,Cost Amount\r\n'
-    '020-724000A,,Fashion,Branch Alpha,,,Lady,,4.00,0.00,0.00,4.00,"25,400.00","34,500.00","138,000.00","101,600.00"\r\n'
-    '020-724001A,,Bad,Branch Alpha,,,Lady,,-1.00,0.00,0.00,-1.00,"25,400.00","34,500.00","0.00","0.00"\r\n'
+    '020-724000A,,Fashion,BranchAlpha,,,Lady,,4.00,0.00,0.00,4.00,"25,400.00","34,500.00","138,000.00","101,600.00"\r\n'
+    '020-724001A,,Bad,BranchAlpha,,,Lady,,-1.00,0.00,0.00,-1.00,"25,400.00","34,500.00","0.00","0.00"\r\n'
 )
 
 

@@ -55,9 +55,9 @@ function shipment(stops: ShipmentStop[], total = 5): Shipment {
 
 const forked = (): Shipment =>
   shipment([
-    stop("Yangon", null, 5),
-    stop("Gate A", "Yangon", 2, true),
-    stop("Gate B", "Yangon", 2, true),
+    stop("Metro City", null, 5),
+    stop("Gate A", "Metro City", 2, true),
+    stop("Gate B", "Metro City", 2, true),
   ]);
 
 describe("a route that forks", () => {
@@ -81,38 +81,38 @@ describe("a route that forks", () => {
 
 describe("what was sent along a road", () => {
   it("leaves goods already on the road out of what is here", () => {
-    // 10 reached Yangon, the carrier took 8 on and only 7 arrived: 2 are still at Yangon.
+    // 10 reached Metro City, the carrier took 8 on and only 7 arrived: 2 are still at Metro City.
     const route = shipment([
-      stop("Yangon", null, 10),
-      stop("Gate", "Yangon", 7, true, 8),
+      stop("Metro City", null, 10),
+      stop("Gate", "Metro City", 7, true, 8),
     ]);
     expect(packagesHere(route, route.stops[0])).toBe(2);
   });
 
   it("counts every road leaving a place, including an extra road", () => {
     const route = shipment([
-      stop("Yangon", null, 2),
-      stop("Bago", "Yangon", 1, false, 3),
+      stop("Metro City", null, 2),
+      stop("East Hub", "Metro City", 1, false, 3),
       {
-        ...stop("Gate", "Bago", 1, true, 1),
+        ...stop("Gate", "East Hub", 1, true, 1),
         extra_parents: [
-          { from_stop_id: "Yangon", carrier_name: "", packages_sent: 2 },
+          { from_stop_id: "Metro City", carrier_name: "", packages_sent: 2 },
         ],
       },
     ]);
-    expect(packagesSentFrom(route, "Yangon")).toBe(5);
+    expect(packagesSentFrom(route, "Metro City")).toBe(5);
   });
 
   it("uses the number after a package split for what is here now", () => {
     const route = shipment(
       [
         {
-          ...stop("Yangon", null, 2),
+          ...stop("Metro City", null, 2),
           package_change_kind: "split",
           packages_after_change: 6,
         },
-        stop("Bago", "Yangon", 3, false, 3),
-        stop("Gate", "Yangon", 3, true, 3),
+        stop("East Hub", "Metro City", 3, false, 3),
+        stop("Gate", "Metro City", 3, true, 3),
       ],
       2,
     );
@@ -120,14 +120,14 @@ describe("what was sent along a road", () => {
   });
 
   it("sets the outbound limit from handling, or from arrivals when unchanged", () => {
-    const unchanged = stop("Yangon", null, 2);
+    const unchanged = stop("Metro City", null, 2);
     const split = {
-      ...stop("Bago", null, 3),
+      ...stop("East Hub", null, 3),
       package_change_kind: "split" as const,
       packages_after_change: 6,
     };
     const combined = {
-      ...stop("Mandalay", null, 3),
+      ...stop("North City", null, 3),
       package_change_kind: "combine" as const,
       packages_after_change: 1,
     };
@@ -140,11 +140,11 @@ describe("what was sent along a road", () => {
     const route = shipment(
       [
         {
-          ...stop("Yangon", null, 3),
+          ...stop("Metro City", null, 3),
           package_change_kind: "combine",
           packages_after_change: 2,
         },
-        stop("Port City", "Yangon", 0, true, 0),
+        stop("West District", "Metro City", 0, true, 0),
       ],
       3,
     );
@@ -167,12 +167,12 @@ describe("what was sent along a road", () => {
 describe("keeping the route in drawing order", () => {
   it("puts each place right after the one it came from", () => {
     const scrambled = [
-      stop("Gate B", "Yangon", 1, true),
-      stop("Yangon", null, 5),
-      stop("Gate A", "Yangon", 1, true),
+      stop("Gate B", "Metro City", 1, true),
+      stop("Metro City", null, 5),
+      stop("Gate A", "Metro City", 1, true),
     ];
     expect(orderStops(scrambled).map((s) => s.stop_id)).toEqual([
-      "Yangon",
+      "Metro City",
       "Gate B",
       "Gate A",
     ]);
@@ -180,7 +180,7 @@ describe("keeping the route in drawing order", () => {
 
   it("numbers the places and keeps no figure below zero", () => {
     const route = normaliseFlow(
-      shipment([stop("Yangon", null, -3), stop("Gate", "Yangon", 2, true)]),
+      shipment([stop("Metro City", null, -3), stop("Gate", "Metro City", 2, true)]),
     );
     expect(route.stops.map((s) => [s.leg_order, s.packages_received])).toEqual([
       [1, 0],
@@ -192,35 +192,35 @@ describe("keeping the route in drawing order", () => {
 describe("editing the route", () => {
   it("puts a new stop between two places", () => {
     const route = shipment([
-      stop("Yangon", null, 5),
-      stop("Gate", "Yangon", 5, true),
+      stop("Metro City", null, 5),
+      stop("Gate", "Metro City", 5, true),
     ]);
     const added = insertStop(
       route,
-      "Yangon",
-      newStop("Yangon", "Bago", ""),
+      "Metro City",
+      newStop("Metro City", "East Hub", ""),
       "Gate",
     );
-    const bago = added.stops.find(
-      (s) => s.stop_name === "Bago",
+    const eastHub = added.stops.find(
+      (s) => s.stop_name === "East Hub",
     ) as ShipmentStop;
-    expect(bago.parent_stop_id).toBe("Yangon");
+    expect(eastHub.parent_stop_id).toBe("Metro City");
     expect(added.stops.find((s) => s.stop_id === "Gate")?.parent_stop_id).toBe(
-      bago.stop_id,
+      eastHub.stop_id,
     );
   });
 
   it("starts another route from a place without disturbing the first", () => {
     const route = shipment([
-      stop("Yangon", null, 5),
-      stop("Gate A", "Yangon", 5, true),
+      stop("Metro City", null, 5),
+      stop("Gate A", "Metro City", 5, true),
     ]);
     const added = insertStop(
       route,
-      "Yangon",
-      newStop("Yangon", "Gate B", "", true),
+      "Metro City",
+      newStop("Metro City", "Gate B", "", true),
     );
-    expect(childrenOf(added, "Yangon").map((s) => s.stop_name)).toEqual([
+    expect(childrenOf(added, "Metro City").map((s) => s.stop_name)).toEqual([
       "Gate A",
       "Gate B",
     ]);
@@ -228,13 +228,13 @@ describe("editing the route", () => {
 
   it("hands what came after a removed stop to the place before it", () => {
     const route = shipment([
-      stop("Yangon", null, 5),
-      stop("Bago", "Yangon", 5),
-      stop("Gate", "Bago", 5, true),
+      stop("Metro City", null, 5),
+      stop("East Hub", "Metro City", 5),
+      stop("Gate", "East Hub", 5, true),
     ]);
-    const removed = removeStop(route, "Bago");
-    expect(removed.stops.map((s) => s.stop_id)).toEqual(["Yangon", "Gate"]);
-    expect(removed.stops[1].parent_stop_id).toBe("Yangon");
+    const removed = removeStop(route, "East Hub");
+    expect(removed.stops.map((s) => s.stop_id)).toEqual(["Metro City", "Gate"]);
+    expect(removed.stops[1].parent_stop_id).toBe("Metro City");
   });
 
   it("keeps the last gate", () => {

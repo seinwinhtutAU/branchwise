@@ -154,7 +154,7 @@ export function RecordHost({
 
     return (
       <PurchasePage
-        key={`voucher-${activeRecord.id ?? activeRecord.referenceNo}`}
+        key={`voucher-${activeRecord.id ?? activeRecord.referenceNo}-${initialTab}`}
         session={session}
         voucherId={activeRecord.id}
         voucherNo={activeRecord.referenceNo}

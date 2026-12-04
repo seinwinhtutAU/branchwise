@@ -16,8 +16,8 @@ from app.wholesale.models.master_data import WholesaleProduct
 from app.wholesale.services.master_data import product_for_stock_code
 from app.wholesale.services.places import ensure_place
 
-LOCATION = "Regional Warehouse (Original)"
-LOCATIONS = (LOCATION, "Main Warehouse (Original)")
+LOCATION = "Central Warehouse (Original)"
+LOCATIONS = (LOCATION, "East Warehouse (Original)")
 
 def validate_location(location):
     if location not in LOCATIONS:

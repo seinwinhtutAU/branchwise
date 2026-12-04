@@ -73,8 +73,8 @@ def _shipment_payload(**overrides) -> dict:
         "total_unit": "pair",
         "packages_sent_by_cargo": 10,
         "stops": [
-            _stop("Yangon", None, 10, carrier="U Hla Myint"),
-            _stop("Downtown Gate", "Yangon", 7, gate=True),
+            _stop("Metro City", None, 10, carrier="Carrier One"),
+            _stop("Downtown Gate", "Metro City", 7, gate=True),
         ],
     }
     payload.update(overrides)
@@ -114,13 +114,13 @@ def test_creating_a_shipment_assigns_a_reference_number_and_reads_back(
     assert body["gates"] == ["Downtown Gate"]
     assert body["destination_count"] == 3
 
-    yangon = _by_name(body)["Yangon"]
+    metro_city = _by_name(body)["Metro City"]
     gate = _by_name(body)["Downtown Gate"]
-    assert yangon["parent_stop_id"] is None
-    assert gate["parent_stop_id"] == yangon["stop_id"]
+    assert metro_city["parent_stop_id"] is None
+    assert gate["parent_stop_id"] == metro_city["stop_id"]
     assert gate["is_gate"] is True
-    # Of the 10 that reached Yangon, 7 turned up at the gate: 3 are still "here".
-    assert yangon["here_now"] == 3
+    # Of the 10 that reached Metro City, 7 turned up at the gate: 3 are still "here".
+    assert metro_city["here_now"] == 3
     assert gate["here_now"] == 0
 
     reread = authed_client.get(f"/api/wholesale/shipments/{body['shipment_id']}")
@@ -138,20 +138,20 @@ def test_a_package_split_is_saved_and_used_for_packages_here_now(
         packages_sent_by_cargo=2,
         stops=[
             _stop(
-                "Yangon",
+                "Metro City",
                 None,
                 2,
                 package_change_kind="split",
                 packages_after_change=6,
             ),
-            _stop("Bago", "Yangon", 3, gate=True),
-            _stop("Receiving", "Yangon", 3, gate=True),
+            _stop("East Hub", "Metro City", 3, gate=True),
+            _stop("Receiving", "Metro City", 3, gate=True),
         ],
     )
-    yangon = _by_name(body)["Yangon"]
-    assert yangon["package_change_kind"] == "split"
-    assert yangon["packages_after_change"] == 6
-    assert yangon["here_now"] == 0
+    metro_city = _by_name(body)["Metro City"]
+    assert metro_city["package_change_kind"] == "split"
+    assert metro_city["packages_after_change"] == 6
+    assert metro_city["here_now"] == 0
 
 
 def test_saving_a_split_updates_the_receiving_package_total(
@@ -163,11 +163,11 @@ def test_saving_a_split_updates_the_receiving_package_total(
         total_packages=2,
         packages_sent_by_cargo=2,
         stops=[
-            _stop("Yangon", None, 2),
-            _stop("Downtown Gate", "Yangon", 2, gate=True),
+            _stop("Metro City", None, 2),
+            _stop("Downtown Gate", "Metro City", 2, gate=True),
         ],
     )
-    yangon = _by_name(shipment)["Yangon"]
+    metro_city = _by_name(shipment)["Metro City"]
     gate = _by_name(shipment)["Downtown Gate"]
     receiving = Receiving(
         branch_id=branch.id,
@@ -191,32 +191,32 @@ def test_saving_a_split_updates_the_receiving_package_total(
         json={
             "stops": [
                 _stop(
-                    yangon["stop_id"],
+                    metro_city["stop_id"],
                     None,
                     2,
-                    name="Yangon",
+                    name="Metro City",
                     package_change_kind="split",
                     packages_after_change=6,
                 ),
                 _stop(
-                    "bago",
-                    yangon["stop_id"],
+                    "east hub",
+                    metro_city["stop_id"],
                     3,
-                    name="Bago",
+                    name="East Hub",
                     packages_sent=3,
                     package_change_kind="combine",
                     packages_after_change=1,
                 ),
                 _stop(
                     gate["stop_id"],
-                    "bago",
+                    "east hub",
                     2,
                     gate=True,
                     name=gate["stop_name"],
                     packages_sent=1,
                     extra_parents=[
                         {
-                            "from_key": yangon["stop_id"],
+                            "from_key": metro_city["stop_id"],
                             "carrier_name": "Carrier B",
                             "packages_sent": 3,
                         }
@@ -264,8 +264,8 @@ def test_places_cannot_send_more_than_available_after_handling(
                 total_packages=2,
                 packages_sent_by_cargo=2,
                 stops=[
-                    _stop("Yangon", None, 2, **handling),
-                    _stop("Receiving", "Yangon", 3, gate=True),
+                    _stop("Metro City", None, 2, **handling),
+                    _stop("Receiving", "Metro City", 3, gate=True),
                 ],
             ),
         )
@@ -290,11 +290,11 @@ def test_more_packages_cannot_arrive_at_a_place_than_were_sent_to_it(authed_clie
         "/api/wholesale/shipments",
         json=_shipment_payload(
             packages_sent_by_cargo=5,
-            stops=[_stop("Yangon", None, 10), _stop("Gate", "Yangon", 5, gate=True)],
+            stops=[_stop("Metro City", None, 10), _stop("Gate", "Metro City", 5, gate=True)],
         ),
     )
     assert response.status_code == 422
-    assert "Yangon" in str(response.json()["detail"])
+    assert "Metro City" in str(response.json()["detail"])
 
 
 def test_more_packages_cannot_be_sent_than_the_shipment_has(authed_client: TestClient, db_session: Session):
@@ -304,7 +304,7 @@ def test_more_packages_cannot_be_sent_than_the_shipment_has(authed_client: TestC
         json=_shipment_payload(
             total_packages=10,
             packages_sent_by_cargo=12,
-            stops=[_stop("Yangon", None, 12), _stop("Gate", "Yangon", 12, gate=True)],
+            stops=[_stop("Metro City", None, 12), _stop("Gate", "Metro City", 12, gate=True)],
         ),
     )
     assert response.status_code == 422
@@ -318,17 +318,17 @@ def test_goods_can_go_two_ways_inside_one_shipment(authed_client: TestClient, db
         total_packages=5,
         packages_sent_by_cargo=5,
         stops=[
-            _stop("Yangon", None, 5, carrier="U Hla"),
-            _stop("Gate A", "Yangon", 2, gate=True),
-            _stop("Gate B", "Yangon", 3, gate=True),
+            _stop("Metro City", None, 5, carrier="U Hla"),
+            _stop("Gate A", "Metro City", 2, gate=True),
+            _stop("Gate B", "Metro City", 3, gate=True),
         ],
     )
     assert body["gates"] == ["Gate A", "Gate B"]
     assert body["final_received_packages"] == 5
     assert body["shipment_status"] == "completed"
     stops = _by_name(body)
-    assert stops["Gate A"]["parent_stop_id"] == stops["Yangon"]["stop_id"] == stops["Gate B"]["parent_stop_id"]
-    assert stops["Yangon"]["here_now"] == 0
+    assert stops["Gate A"]["parent_stop_id"] == stops["Metro City"]["stop_id"] == stops["Gate B"]["parent_stop_id"]
+    assert stops["Metro City"]["here_now"] == 0
 
 
 def test_a_route_that_is_not_a_tree_is_refused(authed_client: TestClient, db_session: Session):
@@ -339,9 +339,9 @@ def test_a_route_that_is_not_a_tree_is_refused(authed_client: TestClient, db_ses
         assert response.status_code == 422
         return str(response.json()["detail"])
 
-    assert "gate" in refused([_stop("Yangon", None, 5)])
-    assert "ends" in refused([_stop("Yangon", None, 5, gate=True), _stop("Bago", "Yangon", 5, gate=True)])
-    assert "not on the route" in refused([_stop("Yangon", "Nowhere", 5), _stop("Gate", "Yangon", 5, gate=True)])
+    assert "gate" in refused([_stop("Metro City", None, 5)])
+    assert "ends" in refused([_stop("Metro City", None, 5, gate=True), _stop("East Hub", "Metro City", 5, gate=True)])
+    assert "not on the route" in refused([_stop("Metro City", "Nowhere", 5), _stop("Gate", "Metro City", 5, gate=True)])
     assert "circle" in refused(
         [_stop("A", "B", 1), _stop("B", "A", 1), _stop("Gate", None, 1, gate=True)]
     )
@@ -356,19 +356,19 @@ def test_saving_the_route_keeps_the_ids_of_places_that_stay(authed_client: TestC
 
     # A place is added at the front, one is renamed, and the gate stays.
     stops = [
-        _stop("new-1", None, 10, name="Mandalay", carrier="U Hla"),
-        _stop(before["Yangon"]["stop_id"], "new-1", 10, name="Yangon (Hlaing Tharyar)"),
-        _stop(before["Downtown Gate"]["stop_id"], before["Yangon"]["stop_id"], 7, gate=True, name="Downtown Gate"),
+        _stop("new-1", None, 10, name="North City", carrier="U Hla"),
+        _stop(before["Metro City"]["stop_id"], "new-1", 10, name="Metro City (Hlaing Tharyar)"),
+        _stop(before["Downtown Gate"]["stop_id"], before["Metro City"]["stop_id"], 7, gate=True, name="Downtown Gate"),
     ]
     response = authed_client.patch(f"/api/wholesale/shipments/{shipment_id}", json={"stops": stops})
     assert response.status_code == 200, response.text
     after = _by_name(response.json())
-    assert after["Yangon (Hlaing Tharyar)"]["stop_id"] == before["Yangon"]["stop_id"]
+    assert after["Metro City (Hlaing Tharyar)"]["stop_id"] == before["Metro City"]["stop_id"]
     assert after["Downtown Gate"]["stop_id"] == before["Downtown Gate"]["stop_id"]
-    assert after["Yangon (Hlaing Tharyar)"]["parent_stop_id"] == after["Mandalay"]["stop_id"]
+    assert after["Metro City (Hlaing Tharyar)"]["parent_stop_id"] == after["North City"]["stop_id"]
     assert [stop["stop_name"] for stop in response.json()["stops"]] == [
-        "Mandalay",
-        "Yangon (Hlaing Tharyar)",
+        "North City",
+        "Metro City (Hlaing Tharyar)",
         "Downtown Gate",
     ]
 
@@ -389,12 +389,12 @@ def test_places_left_out_of_a_saved_route_are_removed(authed_client: TestClient,
 def test_a_place_with_a_receiving_counted_at_it_cannot_be_removed(authed_client: TestClient, db_session: Session):
     branch = _setup(db_session)
     body = _create(authed_client)
-    yangon = _by_name(body)["Yangon"]
+    metro_city = _by_name(body)["Metro City"]
     gate = _by_name(body)["Downtown Gate"]
     db_session.add(
         Receiving(
             branch_id=branch.id, receiving_no="RCV-1", voucher_no="VCH-260825-0001", supplier_name="Goody Factory",
-            gate="Yangon", shipment_no=body["shipment_no"], shipment_id=body["shipment_id"], stop_id=yangon["stop_id"],
+            gate="Metro City", shipment_no=body["shipment_no"], shipment_id=body["shipment_id"], stop_id=metro_city["stop_id"],
             received_on=date.today(),
         )
     )
@@ -413,26 +413,26 @@ def test_a_road_that_ends_at_a_stop_instead_of_a_gate_is_refused(authed_client: 
         "/api/wholesale/shipments",
         json=_shipment_payload(
             stops=[
-                _stop("Yangon", None, 5),
-                _stop("Gate", "Yangon", 3, gate=True),
-                _stop("Mandalay", "Yangon", 2),
+                _stop("Metro City", None, 5),
+                _stop("Gate", "Metro City", 3, gate=True),
+                _stop("North City", "Metro City", 2),
             ]
         ),
     )
     assert response.status_code == 422
-    assert "Mandalay" in str(response.json()["detail"])
+    assert "North City" in str(response.json()["detail"])
 
 
 def test_two_roads_can_meet_again_at_one_place(authed_client: TestClient, db_session: Session):
     _setup(db_session)
 
     def merge_stops(extra_sent=3, arrived=5):
-        gate = _stop("gate", "a", arrived, gate=True, name="Mandalay Gate")
+        gate = _stop("gate", "a", arrived, gate=True, name="North City Gate")
         gate["packages_sent"] = 2
         gate["extra_parents"] = [{"from_key": "b", "carrier_name": "Ko Ko", "packages_sent": extra_sent}]
         return [
-            _stop("y", None, 5, name="Yangon"),
-            _stop("a", "y", 2, name="Bago"),
+            _stop("y", None, 5, name="Metro City"),
+            _stop("a", "y", 2, name="East Hub"),
             _stop("b", "y", 3, name="Taungoo"),
             gate,
         ]
@@ -440,7 +440,7 @@ def test_two_roads_can_meet_again_at_one_place(authed_client: TestClient, db_ses
     response = authed_client.post("/api/wholesale/shipments", json=_shipment_payload(stops=merge_stops()))
     assert response.status_code == 201, response.text
     stops = _by_name(response.json())
-    links = stops["Mandalay Gate"]["extra_parents"]
+    links = stops["North City Gate"]["extra_parents"]
     assert links == [
         {"from_stop_id": stops["Taungoo"]["stop_id"], "carrier_name": "Ko Ko", "packages_sent": 3}
     ]
@@ -473,7 +473,7 @@ def test_two_roads_can_meet_again_at_one_place(authed_client: TestClient, db_ses
         json={"stops": unchanged_stops},
     )
     assert updated.status_code == 200, updated.text
-    assert _by_name(updated.json())["Mandalay Gate"]["extra_parents"] == links
+    assert _by_name(updated.json())["North City Gate"]["extra_parents"] == links
 
     # More arriving at an intermediate non-gate stop than the road sent is refused.
     bad_mid = merge_stops()
@@ -501,8 +501,8 @@ def test_a_place_can_only_appear_once_on_a_route(authed_client: TestClient, db_s
         "/api/wholesale/shipments",
         json=_shipment_payload(
             stops=[
-                _stop("a", None, 5, name="Yangon"),
-                _stop("b", "a", 5, name=" yangon ", gate=True),
+                _stop("a", None, 5, name="Metro City"),
+                _stop("b", "a", 5, name=" metro city ", gate=True),
             ]
         ),
     )
@@ -513,7 +513,7 @@ def test_a_place_can_only_appear_once_on_a_route(authed_client: TestClient, db_s
 def test_a_gate_with_a_receiving_counted_at_it_cannot_become_a_stop(authed_client: TestClient, db_session: Session):
     branch = _setup(db_session)
     body = _create(authed_client)
-    yangon = _by_name(body)["Yangon"]
+    metro_city = _by_name(body)["Metro City"]
     gate = _by_name(body)["Downtown Gate"]
     db_session.add(
         Receiving(
@@ -528,8 +528,8 @@ def test_a_gate_with_a_receiving_counted_at_it_cannot_become_a_stop(authed_clien
         f"/api/wholesale/shipments/{body['shipment_id']}",
         json={
             "stops": [
-                _stop(yangon["stop_id"], None, 7, name=yangon["stop_name"]),
-                _stop(gate["stop_id"], yangon["stop_id"], 7, name=gate["stop_name"]),
+                _stop(metro_city["stop_id"], None, 7, name=metro_city["stop_name"]),
+                _stop(gate["stop_id"], metro_city["stop_id"], 7, name=gate["stop_name"]),
                 _stop("New gate", gate["stop_id"], 7, gate=True),
             ]
         },
@@ -540,17 +540,17 @@ def test_a_gate_with_a_receiving_counted_at_it_cannot_become_a_stop(authed_clien
 def test_a_place_that_was_counted_shows_the_counted_number(authed_client: TestClient, db_session: Session):
     branch = _setup(db_session)
     body = _create(authed_client)
-    yangon = _by_name(body)["Yangon"]
+    metro_city = _by_name(body)["Metro City"]
     receiving = Receiving(
         branch_id=branch.id, receiving_no="RCV-1", voucher_no="VCH-260825-0001", supplier_name="Goody Factory",
-        gate="Yangon", shipment_no=body["shipment_no"], shipment_id=body["shipment_id"], stop_id=yangon["stop_id"],
+        gate="Metro City", shipment_no=body["shipment_no"], shipment_id=body["shipment_id"], stop_id=metro_city["stop_id"],
         received_on=date.today(),
     )
     db_session.add(receiving)
     db_session.commit()
 
     reread = authed_client.get(f"/api/wholesale/shipments/{body['shipment_id']}").json()
-    counted = _by_name(reread)["Yangon"]
+    counted = _by_name(reread)["Metro City"]
     assert counted["counted"] is True
     assert counted["packages_received"] == 0  # a receiving with no packages counted nothing
     assert _by_name(reread)["Downtown Gate"]["counted"] is False
@@ -590,21 +590,21 @@ def test_a_saved_route_keeps_the_figures_as_entered_after_a_split(
 ):
     _setup(db_session)
     body = _create(authed_client)
-    yangon = _by_name(body)["Yangon"]
+    metro_city = _by_name(body)["Metro City"]
     gate = _by_name(body)["Downtown Gate"]
     response = authed_client.patch(
         f"/api/wholesale/shipments/{body['shipment_id']}",
         json={
             "stops": [
                 _stop(
-                    yangon["stop_id"],
+                    metro_city["stop_id"],
                     None,
                     10,
-                    name="Yangon",
+                    name="Metro City",
                     package_change_kind="split",
                     packages_after_change=12,
                 ),
-                _stop(gate["stop_id"], yangon["stop_id"], 12, gate=True, name=gate["stop_name"]),
+                _stop(gate["stop_id"], metro_city["stop_id"], 12, gate=True, name=gate["stop_name"]),
             ]
         },
     )
@@ -731,20 +731,20 @@ def test_completed_shipment_can_update_its_route_but_not_its_receiving_gate(
             "carrier_name": "Other",
             "sent_on": "2026-08-28",
             "stops": [
-                _stop("new-stop", None, 10, name="Yangon"),
+                _stop("new-stop", None, 10, name="Metro City"),
                 _stop(gate["stop_id"], "new-stop", 10, gate=True, name="Gate"),
             ],
         },
     )
     assert response.status_code == 200, response.text
     assert response.json()["carrier_name"] == "Other"
-    assert [stop["stop_name"] for stop in response.json()["stops"]] == ["Yangon", "Gate"]
+    assert [stop["stop_name"] for stop in response.json()["stops"]] == ["Metro City", "Gate"]
 
     renamed_gate = authed_client.patch(
         f"/api/wholesale/shipments/{shipment_id}",
         json={
             "stops": [
-                _stop("new-stop", None, 10, name="Yangon"),
+                _stop("new-stop", None, 10, name="Metro City"),
                 _stop(gate["stop_id"], "new-stop", 10, gate=True, name="Other gate"),
             ],
         },
@@ -827,15 +827,15 @@ def test_a_carrier_sends_and_the_next_place_receives_two_different_numbers(
         total_packages=10,
         packages_sent_by_cargo=None,
         stops=[
-            {**_stop("Yangon", None, 10), "packages_sent": 10},
-            {**_stop("Gate", "Yangon", 7, gate=True), "packages_sent": 9},
+            {**_stop("Metro City", None, 10), "packages_sent": 10},
+            {**_stop("Gate", "Metro City", 7, gate=True), "packages_sent": 9},
         ],
     )
     stops = _by_name(body)
-    assert stops["Yangon"]["packages_sent"] == 10
+    assert stops["Metro City"]["packages_sent"] == 10
     assert stops["Gate"]["packages_sent"] == 9
-    # 9 left Yangon (7 arrived: 2 are lost on the road); only 1 is still there.
-    assert stops["Yangon"]["here_now"] == 1
+    # 9 left Metro City (7 arrived: 2 are lost on the road); only 1 is still there.
+    assert stops["Metro City"]["here_now"] == 1
     assert body["packages_sent_by_cargo"] == 10
 
 
@@ -864,9 +864,9 @@ def test_what_the_cargo_company_sent_is_what_it_sent_along_the_roads_leaving_the
 
 def test_a_place_left_without_a_sent_figure_sent_what_arrived(authed_client: TestClient, db_session: Session):
     _setup(db_session)
-    body = _create(authed_client, packages_sent_by_cargo=None, stops=[_stop("Yangon", None, 5), _stop("Gate", "Yangon", 4, gate=True)])
+    body = _create(authed_client, packages_sent_by_cargo=None, stops=[_stop("Metro City", None, 5), _stop("Gate", "Metro City", 4, gate=True)])
     stops = _by_name(body)
-    assert (stops["Yangon"]["packages_sent"], stops["Gate"]["packages_sent"]) == (5, 4)
+    assert (stops["Metro City"]["packages_sent"], stops["Gate"]["packages_sent"]) == (5, 4)
 
 
 def test_receiving_gate_syncs_between_voucher_shipment_and_receiving(

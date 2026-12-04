@@ -80,7 +80,7 @@ def test_export_reads_like_the_screens(authed_client: TestClient, db_session: Se
     order = authed_client.post(
         "/api/wholesale/orders",
         json={
-            "customer_name": "Daw May", "customer_phone": "09-123", "customer_address": "Yangon",
+            "customer_name": "Daw May", "customer_phone": "09-123", "customer_address": "Metro City",
             "order_date": "2026-09-13",
             "lines": [{
                 "stock_code": "A1001", "description": "Sandal", "product_group": "man",

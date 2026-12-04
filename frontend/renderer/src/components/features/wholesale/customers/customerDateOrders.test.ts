@@ -50,7 +50,7 @@ describe("buildCustomerDateOrders & holistic customer metrics", () => {
           buying_price: 10000,
           selling_price: 15000,
           customer_id: "c-1",
-          customer_name: "Ma Hla",
+          customer_name: "Staff D",
           received_quantity_pairs: 0,
           delivered_quantity_pairs: 0,
         },
@@ -75,7 +75,7 @@ describe("buildCustomerDateOrders & holistic customer metrics", () => {
           buying_price: 12000,
           selling_price: 18000,
           customer_id: "c-1",
-          customer_name: "Ma Hla",
+          customer_name: "Staff D",
           received_quantity_pairs: 0,
           delivered_quantity_pairs: 0,
         },
@@ -117,7 +117,7 @@ describe("buildCustomerDateOrders & holistic customer metrics", () => {
       {
         payment_id: "cp-1",
         direction: "customer",
-        customer_name: "Ma Hla",
+        customer_name: "Staff D",
         paid_on: "2026-11-25",
         amount: 300000,
         note: "Advance lump sum",
@@ -420,7 +420,7 @@ describe("buildCustomerDateOrders & holistic customer metrics", () => {
           unit_conversions: { pair: 1, set: 6, dozen: 12 },
           quantity_pairs: 12,
           buying_price: 10000,
-          customer_name: "Ma Hla",
+          customer_name: "Staff D",
           delivered_quantity_pairs: 12,
         },
       ],
@@ -440,13 +440,13 @@ describe("buildCustomerDateOrders & holistic customer metrics", () => {
           unit_conversions: { pair: 1, set: 6, dozen: 12 },
           quantity_pairs: 6,
           buying_price: 12000,
-          customer_name: "Ma Hla",
+          customer_name: "Staff D",
           delivered_quantity_pairs: 0,
         },
       ],
     });
-    expect(customerDeliverableLines([v1, v2], "Ma Hla")).toHaveLength(1);
-    expect(customerDeliverableLines([v1, v2], "Ma Hla", "2026-11-20")).toHaveLength(0);
-    expect(customerDeliverableLines([v1, v2], "Ma Hla", "2026-11-25")).toHaveLength(1);
+    expect(customerDeliverableLines([v1, v2], "Staff D")).toHaveLength(1);
+    expect(customerDeliverableLines([v1, v2], "Staff D", "2026-11-20")).toHaveLength(0);
+    expect(customerDeliverableLines([v1, v2], "Staff D", "2026-11-25")).toHaveLength(1);
   });
 });

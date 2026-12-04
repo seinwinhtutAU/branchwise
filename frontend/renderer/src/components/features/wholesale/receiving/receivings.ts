@@ -274,8 +274,8 @@ export const SEED_RECEIVINGS: Receiving[] = [
       {
         cost_id: "ac-1-2",
         cost_date: "2026-09-08",
-        stage: "Yangon",
-        carrier: "U Hla Myint",
+        stage: "Metro City",
+        carrier: "Carrier One",
         kind: "Carrier fee",
         amount: 80000,
         note: "",

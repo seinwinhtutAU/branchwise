@@ -1,4 +1,5 @@
 import React, { useState } from "react";
+import { hasTextSelection } from "@renderer/lib/selection";
 import { cn } from "@renderer/lib/utils";
 import { ChevronRightIcon } from "@renderer/components/ui/icons";
 import {
@@ -72,10 +73,12 @@ export function SupplierHistoryList({
                       key={entry.id}
                       role={canOpen ? "button" : undefined}
                       tabIndex={canOpen ? 0 : undefined}
-                      onClick={() =>
-                        entry.voucherId &&
-                        onOpenVoucher?.(entry.voucherId, entry.type)
-                      }
+                      onClick={() => {
+                        if (hasTextSelection()) return;
+                        if (entry.voucherId) {
+                          onOpenVoucher?.(entry.voucherId, entry.type);
+                        }
+                      }}
                       onKeyDown={(e) => {
                         if (!entry.voucherId) return;
                         if (e.key === "Enter" || e.key === " ") {
@@ -90,7 +93,7 @@ export function SupplierHistoryList({
                           : "opacity-75",
                       )}
                     >
-                      <span className="px-2 font-mono text-[11px] font-medium text-text-primary">
+                      <span className="select-text px-2 font-mono text-[11px] font-medium text-text-primary">
                         {entry.voucherNo}
                       </span>
                       <span

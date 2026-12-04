@@ -11,10 +11,10 @@ HEADER = (
 )
 
 SAMPLE = (
-    "﻿Printed : 8/21/2026  7:07:11PM,Branch Alpha,,,,,,,,,,,,,,\r\n"
+    "﻿Printed : 8/21/2026  7:07:11PM,BranchAlpha,,,,,,,,,,,,,,\r\n"
     + HEADER
-    + '020-724000A,,Fashion,Branch Alpha,,,Lady,,4.00,0.00,0.00,4.00,"25,400.00","34,500.00","138,000.00","101,600.00"\r\n'
-    + '05119-743500A,,"Multi\nline",Branch Alpha,,,Baby,,1.00,0.00,0.00,1.00,"9,350.00","12,800.00","12,800.00","9,350.00"\r\n'
+    + '020-724000A,,Fashion,BranchAlpha,,,Lady,,4.00,0.00,0.00,4.00,"25,400.00","34,500.00","138,000.00","101,600.00"\r\n'
+    + '05119-743500A,,"Multi\nline",BranchAlpha,,,Baby,,1.00,0.00,0.00,1.00,"9,350.00","12,800.00","12,800.00","9,350.00"\r\n'
     + 'Grand Total ,"7,481.00","20,418,714.37","31,149,650.00","214,305,700.00","138,264,406.21",,,,,,,,,,\r\n'
     + ',Page -1 of 1,,,,,,,,,,,,,,\r\n'
 )
@@ -117,11 +117,11 @@ def test_inventory_stats_and_nonzero_filtering(tmp_path: Path):
     from app.retail.services.inventory_import import filter_nonzero_stock
 
     mixed_sample = (
-        "﻿Printed : 8/21/2026  7:07:11PM,Branch Alpha,,,,,,,,,,,,,,\r\n"
+        "﻿Printed : 8/21/2026  7:07:11PM,BranchAlpha,,,,,,,,,,,,,,\r\n"
         + HEADER
-        + 'SKU-001,,Item 1,Branch Alpha,,,Lady,,10.00,0.00,0.00,10.00,"1000.00","1500.00","15000.00","10000.00"\r\n'
-        + 'SKU-002,,Item 2,Branch Alpha,,,Lady,,0.00,0.00,0.00,0.00,"2000.00","2500.00","0.00","0.00"\r\n'
-        + 'SKU-003,,Item 3,Branch Alpha,,,Lady,,-5.00,0.00,0.00,-5.00,"3000.00","3500.00","-17500.00","-15000.00"\r\n'
+        + 'SKU-001,,Item 1,BranchAlpha,,,Lady,,10.00,0.00,0.00,10.00,"1000.00","1500.00","15000.00","10000.00"\r\n'
+        + 'SKU-002,,Item 2,BranchAlpha,,,Lady,,0.00,0.00,0.00,0.00,"2000.00","2500.00","0.00","0.00"\r\n'
+        + 'SKU-003,,Item 3,BranchAlpha,,,Lady,,-5.00,0.00,0.00,-5.00,"3000.00","3500.00","-17500.00","-15000.00"\r\n'
     )
     path = tmp_path / "inventory_mixed.csv"
     path.write_text(mixed_sample, encoding="utf-8")
@@ -143,11 +143,11 @@ def test_shifted_columns_and_custom_layout(tmp_path: Path):
     """Test POS layout where headers and column positions are shifted (like column J for On Hand Qty)."""
     custom_sample = (
         ",,,,,,,,,,,,,,,,,,,,Printed : 20/09/2026 6:27:41PM,\r\n"
-        ",,,,,,,,,Branch Alpha,,,,,,,,,,,,\r\n"
+        ",,,,,,,,,BranchAlpha,,,,,,,,,,,,\r\n"
         ",,,,Stock Listing Report,,,,,,,,,,,,,,,,\r\n"
         "Stk. Code,Other Code,Description,,Location,Bin,Category,Group,Brand,On Hand Qty,POS Sales Qty,Outstanding Qty,Total Qty,,,,Cost,,Price,,Price Amount,,Cost Amount\r\n"
-        "gc202-39,,guci,,Branch Alpha,,,Men,,0.00,0.00,0.00,0.00,,,,0.00,,1500.00,,0.00,,0.00\r\n"
-        "000041,,Muzze,,Branch Alpha,,,Lady,,1.00,0.00,0.00,1.00,,,,28490.00,,47000.00,,47000.00,,28490.00\r\n"
+        "gc202-39,,guci,,BranchAlpha,,,Men,,0.00,0.00,0.00,0.00,,,,0.00,,1500.00,,0.00,,0.00\r\n"
+        "000041,,Muzze,,BranchAlpha,,,Lady,,1.00,0.00,0.00,1.00,,,,28490.00,,47000.00,,47000.00,,28490.00\r\n"
     )
     path = tmp_path / "custom_inventory.csv"
     path.write_text(custom_sample, encoding="utf-8")
@@ -159,7 +159,7 @@ def test_shifted_columns_and_custom_layout(tmp_path: Path):
     row1 = df.iloc[0]
     assert row1["StockCode"] == "gc202-39"
     assert row1["Description"] == "Guci"
-    assert row1["Location"] == "Branch Alpha"
+    assert row1["Location"] == "BranchAlpha"
     assert row1["Group"] == "Men"
     assert row1["On_Hand_Qty"] == 0.0
     assert row1["Buying_Price"] == 0.0

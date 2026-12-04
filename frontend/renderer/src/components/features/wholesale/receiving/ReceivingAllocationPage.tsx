@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { type Session } from "@renderer/lib/auth";
+import { hasTextSelection } from "@renderer/lib/selection";
 import { Button } from "@renderer/components/ui/Button";
 import { Input } from "@renderer/components/ui/Input";
 import { ChevronLeftIcon, SearchIcon } from "@renderer/components/ui/icons";
@@ -53,6 +54,32 @@ export function ReceivingAllocationPage({
         row.description.toLowerCase().includes(needle),
     );
   }, [rows, search]);
+
+  const relatedVouchers = useMemo(() => {
+    const voucherMap = new Map<string, string>();
+    for (const product of visibleRows) {
+      const dateSources = product.sources.filter((src) =>
+        matchesDateRange(src.received_on, dateFilter),
+      );
+      if (
+        unallocatedOnly &&
+        !dateSources.some((src) => (src.unmatched_pairs ?? 0) > 0)
+      ) {
+        continue;
+      }
+      for (const source of dateSources) {
+        for (const allocation of source.allocations ?? []) {
+          if (allocation.voucher_id && allocation.quantity_pairs > 0) {
+            voucherMap.set(
+              allocation.voucher_id,
+              allocation.voucher_no || allocation.voucher_id,
+            );
+          }
+        }
+      }
+    }
+    return [...voucherMap.entries()].sort((a, b) => a[1].localeCompare(b[1]));
+  }, [visibleRows, dateFilter, unallocatedOnly]);
   return (
     <div className="-mx-3.5 -mt-3 -mb-3 flex h-[calc(100vh-3.5rem)] flex-col overflow-hidden bg-bg-base text-text-primary sm:-mx-4.5 sm:-mt-3.5 sm:-mb-3.5">
       <header className="flex flex-wrap items-center justify-between gap-3 border-b border-border px-3 py-3 sm:px-6">
@@ -115,6 +142,40 @@ export function ReceivingAllocationPage({
           </Button>
         </div>
       </div>
+      {!query.isLoading && !query.isError && (
+        <section
+          aria-label="Related supplier vouchers"
+          className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border px-4 py-2 sm:px-6"
+        >
+          <span className="rounded bg-brand-subtle px-3 py-1.5 text-xs font-semibold text-brand">
+            {dateFilter.preset === "today"
+              ? "Today’s related vouchers"
+              : "Related vouchers"}{" "}
+            · {relatedVouchers.length}
+          </span>
+          {relatedVouchers.map(([id, number]) => (
+            <Button
+              key={id}
+              size="sm"
+              variant="ghost"
+              disabled={!onOpenVoucher}
+              onClick={() => {
+                if (hasTextSelection()) return;
+                onOpenVoucher?.(id);
+              }}
+              aria-label={`Open supplier voucher ${number}`}
+              className="select-text font-mono"
+            >
+              {number}
+            </Button>
+          ))}
+          {relatedVouchers.length === 0 && (
+            <span className="text-xs text-text-muted">
+              No matched supplier vouchers for these filters.
+            </span>
+          )}
+        </section>
+      )}
       {query.isError ? (
         <p role="alert" className="p-6 text-sm text-error">
           Could not load receiving allocations. Please go back and try again.

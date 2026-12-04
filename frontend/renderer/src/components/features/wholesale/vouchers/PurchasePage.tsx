@@ -1411,6 +1411,7 @@ export function PurchasePage({
             <VoucherReceivingTable
               session={session}
               summary={receivingSummary}
+              voucherLines={voucher.lines}
               loading={voucherReceivingSummaryQuery.isLoading}
               onOpenStandaloneReceiving={onOpenStandaloneReceiving}
             />

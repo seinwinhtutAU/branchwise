@@ -65,7 +65,7 @@ def db_session():
                 id=bid,
                 name=name,
                 phone_number="090000000",
-                address="Yangon",
+                address="Metro City",
             )
         )
     # Seed default Cash payment method

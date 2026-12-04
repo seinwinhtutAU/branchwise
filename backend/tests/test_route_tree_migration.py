@@ -66,16 +66,16 @@ def _tree(conn, sid):
 
 def test_a_single_chain_ends_in_a_gate_that_keeps_the_arrived_figure() -> None:
     conn = _database()
-    _shipment(conn, "s1", "SHP-1", gate="Bago Gate", total=5, sent=5, final=4)
-    _leg(conn, "l1", "s1", 1, "Yangon", 5)
+    _shipment(conn, "s1", "SHP-1", gate="East Hub Gate", total=5, sent=5, final=4)
+    _leg(conn, "l1", "s1", 1, "Metro City", 5)
     _receiving(conn, "r1", "s1")
 
     migration.fold_shipments(conn)
 
     tree = _tree(conn, "s1")
     assert [(r.stop_name, r.parent, r.packages_received, bool(r.is_gate)) for r in tree] == [
-        ("Yangon", None, 5, False),
-        ("Bago Gate", "Yangon", 4, True),
+        ("Metro City", None, 5, False),
+        ("East Hub Gate", "Metro City", 4, True),
     ]
     receiving = conn.execute(sa.text("SELECT stop_id FROM wholesale_receivings")).scalar()
     assert receiving == tree[1].id
@@ -106,18 +106,18 @@ def test_a_split_from_cargo_becomes_a_second_route_of_the_same_shipment() -> Non
 def test_a_split_from_a_stop_shares_the_stops_it_already_travelled_through() -> None:
     conn = _database()
     _shipment(conn, "s1", "SHP-1", gate="Gate A", total=3, sent=3)
-    _leg(conn, "p1", "s1", 1, "Yangon", 3)
+    _leg(conn, "p1", "s1", 1, "Metro City", 3)
     _shipment(conn, "s2", "SHP-2", gate="Gate B", total=2, sent=2, split_from="s1", created=2)
-    _leg(conn, "c1", "s2", 1, "Yangon", 2)
+    _leg(conn, "c1", "s2", 1, "Metro City", 2)
     conn.execute(sa.text("INSERT INTO wholesale_write_offs VALUES ('w1', 'shipment_leg', 'c1', 'SHP-2')"))
 
     migration.fold_shipments(conn)
 
     tree = _tree(conn, "s1")
     assert [(r.stop_name, r.parent, r.packages_received, bool(r.is_gate)) for r in tree] == [
-        ("Yangon", None, 5, False),
-        ("Gate A", "Yangon", 0, True),
-        ("Gate B", "Yangon", 0, True),
+        ("Metro City", None, 5, False),
+        ("Gate A", "Metro City", 0, True),
+        ("Gate B", "Metro City", 0, True),
     ]
     assert conn.execute(sa.text("SELECT subject_id FROM wholesale_write_offs")).scalar() == "p1"
     assert conn.execute(sa.text("SELECT COUNT(*) FROM wholesale_shipment_stops WHERE id = 'c1'")).scalar() == 0
@@ -126,14 +126,14 @@ def test_a_split_from_a_stop_shares_the_stops_it_already_travelled_through() -> 
 def test_goods_counted_at_a_stop_make_that_stop_the_counted_place() -> None:
     conn = _database()
     _shipment(conn, "s1", "SHP-1", gate="Gate A", total=3, sent=3)
-    _leg(conn, "p1", "s1", 1, "Yangon", 3)
-    _shipment(conn, "s2", "SHP-2", gate="Yangon", total=2, sent=2, split_from="s1", created=2)
+    _leg(conn, "p1", "s1", 1, "Metro City", 3)
+    _shipment(conn, "s2", "SHP-2", gate="Metro City", total=2, sent=2, split_from="s1", created=2)
     _receiving(conn, "r2", "s2")
 
     migration.fold_shipments(conn)
 
     tree = _tree(conn, "s1")
-    assert [(r.stop_name, r.packages_received, bool(r.is_gate)) for r in tree] == [("Yangon", 5, False), ("Gate A", 0, True)]
+    assert [(r.stop_name, r.packages_received, bool(r.is_gate)) for r in tree] == [("Metro City", 5, False), ("Gate A", 0, True)]
     assert conn.execute(sa.text("SELECT stop_id FROM wholesale_receivings")).scalar() == "p1"
 
 
@@ -152,15 +152,15 @@ def test_cargo_companies_and_carriers_in_use_join_the_one_carrier_list() -> None
     conn.execute(sa.text("CREATE TABLE wholesale_cargo_companies (id TEXT PRIMARY KEY, name TEXT)"))
     conn.execute(sa.text("CREATE TABLE wholesale_shipments (id TEXT PRIMARY KEY, cargo_name TEXT)"))
     conn.execute(sa.text("CREATE TABLE wholesale_shipment_stops (id TEXT PRIMARY KEY, carrier_name TEXT)"))
-    conn.execute(sa.text("INSERT INTO wholesale_carriers VALUES ('c1', 'U Hla', 1), ('c2', 'Ko Zaw', 1)"))
-    conn.execute(sa.text("INSERT INTO wholesale_cargo_companies VALUES ('g1', 'Apex Logistics'), ('g2', 'u hla')"))
+    conn.execute(sa.text("INSERT INTO wholesale_carriers VALUES ('c1', 'Carrier One', 1), ('c2', 'Carrier Two', 1)"))
+    conn.execute(sa.text("INSERT INTO wholesale_cargo_companies VALUES ('g1', 'Apex Logistics'), ('g2', 'carrier one')"))
     conn.execute(sa.text("INSERT INTO wholesale_shipments VALUES ('s1', 'Metro Freight'), ('s2', 'apex logistics')"))
-    conn.execute(sa.text("INSERT INTO wholesale_shipment_stops VALUES ('t1', 'Ma Khin'), ('t2', '—'), ('t3', '')"))
+    conn.execute(sa.text("INSERT INTO wholesale_shipment_stops VALUES ('t1', 'Carrier Three'), ('t2', '—'), ('t3', '')"))
 
     _carriers_migration().fold_cargo_companies(conn)
 
     names = sorted(row[0] for row in conn.execute(sa.text("SELECT name FROM wholesale_carriers")))
-    assert names == ["Apex Logistics", "Ko Zaw", "Ma Khin", "Metro Freight", "U Hla"]
+    assert names == ["Apex Logistics", "Carrier One", "Carrier Three", "Carrier Two", "Metro Freight"]
 
 
 def test_existing_places_start_with_sent_equal_to_arrived_except_the_first_road() -> None:

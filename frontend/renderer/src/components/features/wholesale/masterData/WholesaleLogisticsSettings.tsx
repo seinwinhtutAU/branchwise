@@ -66,7 +66,7 @@ const SECTIONS: SectionConfig[] = [
     title: "Places",
     url: PLACES_URL,
     idKey: "place_id",
-    placeholder: "e.g. Mandalay 28th Street Gate",
+    placeholder: "e.g. North City 28th Street Gate",
   },
   {
     kind: "product-groups",

@@ -84,11 +84,11 @@ def wholesale_summary_snapshot(
     # Locations
     location_rows = []
     color_map = {
-        "market street gate.": "#5252E8",
+        "zay gyi st.": "#5252E8",
         "market street gate": "#5252E8",
-        "market street gate": "#5252E8",
-        "downtown gate": "#0D9488",
-        "mandalay": "#E88B1A",
+        "zay gyi st": "#5252E8",
+        "harbor gate": "#0D9488",
+        "north gate": "#E88B1A",
     }
     if loc_totals:
         for loc_name, pairs in sorted(loc_totals.items(), key=lambda x: x[1], reverse=True):

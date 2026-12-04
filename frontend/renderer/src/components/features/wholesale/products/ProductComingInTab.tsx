@@ -1,4 +1,5 @@
 import React from "react";
+import { hasTextSelection } from "@renderer/lib/selection";
 import { formatDate } from "@renderer/components/features/wholesale/shared/shared";
 import { formatSets } from "@renderer/components/features/wholesale/shared/units";
 import { ChipsWithTotal } from "@renderer/components/features/wholesale/shared/ChipsWithTotal";
@@ -62,12 +63,15 @@ export function ProductComingInTab({
             <div
               data-explain=""
               key={v.voucher_id}
-              onClick={() => onOpenVoucher?.(v.voucher_id)}
+              onClick={() => {
+                if (hasTextSelection()) return;
+                onOpenVoucher?.(v.voucher_id);
+              }}
               className="group relative grid cursor-pointer grid-cols-[minmax(0,0.9fr)_minmax(0,1.5fr)_minmax(0,1.3fr)] items-center gap-x-2 px-3 py-2.5 pl-4 transition-colors hover:bg-brand-subtle"
             >
               <span className="absolute inset-y-2 left-0 w-1 rounded-full bg-brand opacity-0 transition-opacity group-hover:opacity-100" />
               <div className="min-w-0 space-y-1">
-                <div className="font-mono text-xs font-bold text-brand">
+                <div className="select-text font-mono text-xs font-bold text-brand">
                   {v.voucher_no}
                 </div>
                 <div className="truncate text-[11px] font-semibold text-text-primary">

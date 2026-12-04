@@ -140,11 +140,11 @@ def test_transfer_uses_existing_place_temporarily_without_permanent_warehouse_fl
     from app.wholesale.models.master_data import WholesalePlace
 
     voucher = _setup(db_session)
-    place = WholesalePlace(name="Yangon Depot", active=True, is_warehouse=False)
+    place = WholesalePlace(name="Metro City Depot", active=True, is_warehouse=False)
     db_session.add(place)
     db_session.commit()
 
-    moved = _move(authed_client, voucher, "black1s", to="Yangon Depot")
+    moved = _move(authed_client, voucher, "black1s", to="Metro City Depot")
 
     assert moved.status_code == 201
     db_session.refresh(place)
@@ -218,7 +218,7 @@ def test_undoing_a_transfer_puts_the_stock_back_at_the_gate(authed_client: TestC
 def _order(client: TestClient) -> dict:
     return client.post(
         "/api/wholesale/orders",
-        json={"customer_name": "Daw May", "customer_phone": "09", "customer_address": "Yangon",
+        json={"customer_name": "Daw May", "customer_phone": "09", "customer_address": "Metro City",
               "order_date": "2026-09-13",
               "lines": [{"stock_code": "A1001", "description": "Sandal", "product_group": "man",
                          "supplier_name": "Factory", "color_breakdown": "black4s", "unit": "set",
@@ -494,7 +494,7 @@ def test_auto_confirm_transfer_places_stock_into_warehouse_immediately(
         json={
             "voucher_id": voucher.id,
             "from_location": "Gate",
-            "to_location": "Yangon WH",
+            "to_location": "Metro City WH",
             "moved_on": "2026-09-13",
             "note": "",
             "auto_confirm": True,
@@ -519,13 +519,13 @@ def test_receiving_edit_requires_undoing_warehouse_move_before_replacing_stock(
     authed_client: TestClient, db_session: Session
 ) -> None:
     voucher = _setup(db_session)
-    # 1. Initial put-in-warehouse: A1001 black6s,white4s (60 pairs) -> Yangon WH
+    # 1. Initial put-in-warehouse: A1001 black6s,white4s (60 pairs) -> Metro City WH
     initial = authed_client.put(
         "/api/wholesale/stock-transfers/sync",
         json={
             "voucher_id": voucher.id,
             "from_location": "Gate",
-            "to_location": "Yangon WH",
+            "to_location": "Metro City WH",
             "moved_on": "2026-09-13",
             "note": "",
         },
@@ -576,13 +576,13 @@ def test_receiving_edit_requires_undoing_warehouse_move_before_replacing_stock(
     edited = authed_client.put(edit_path, json=edit)
     assert edited.status_code == 200, edited.text
 
-    # 3. Re-put in warehouse via sync: A1001 is removed from Yangon WH and replaced by B2002 blue4s
+    # 3. Re-put in warehouse via sync: A1001 is removed from Metro City WH and replaced by B2002 blue4s
     synced = authed_client.put(
         "/api/wholesale/stock-transfers/sync",
         json={
             "voucher_id": voucher.id,
             "from_location": "Gate",
-            "to_location": "Yangon WH",
+            "to_location": "Metro City WH",
             "moved_on": "2026-09-14",
             "note": "",
         },
@@ -608,7 +608,7 @@ def test_receiving_edit_requires_undoing_warehouse_move_before_replacing_stock(
 def test_gate_pool_and_allocation_list_split_customer_and_company_stock(
     authed_client: TestClient, db_session: Session
 ) -> None:
-    branch = Branch(id="branch-pool", name="Pool Branch", phone_number="000", address="Yangon")
+    branch = Branch(id="branch-pool", name="Pool Branch", phone_number="000", address="Metro City")
     db_session.add(branch)
     db_session.flush()
     user = User(

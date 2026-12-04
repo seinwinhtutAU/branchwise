@@ -160,7 +160,7 @@ def seed_wholesale(db: Session, today: date) -> None:
     Gate (a warehouse); 20,000 paid. Voucher 2 (Star Shoes): B2001 3 sets @ 9,000, nothing sent.
     Order 1 (Daw May, last month): A1001 2 sets @ 18,000 + A1002 1 dozen @ 30,000; 1 set of A1001
     delivered; 10,000 paid. Order 2 (U Ba): A1001 1 set @ 18,000, delivered and paid in full.
-    Order 3 (Ma Hla): B2001 2 sets @ 12,000, waiting for stock."""
+    Order 3 (Staff D): B2001 2 sets @ 12,000, waiting for stock."""
     from fastapi.testclient import TestClient
 
     from app.core.security import CurrentUser, get_current_user
@@ -235,7 +235,7 @@ def seed_wholesale(db: Session, today: date) -> None:
 
         def order(customer: str, order_date: str, lines: list[dict]) -> dict:
             return post("/api/wholesale/orders", {
-                "customer_name": customer, "customer_phone": "09", "customer_address": "Yangon",
+                "customer_name": customer, "customer_phone": "09", "customer_address": "Metro City",
                 "order_date": order_date, "lines": lines,
             })
 
@@ -270,7 +270,7 @@ def seed_wholesale(db: Session, today: date) -> None:
         post(f"/api/wholesale/orders/{second['order_id']}/payments",
              {"paid_on": day(4), "amount": 18000, "note": ""})
 
-        order("Ma Hla", day(3), [line("B2001", "Boot", "lady", "pink2s", "set", 12000)])
+        order("Staff D", day(3), [line("B2001", "Boot", "lady", "pink2s", "set", 12000)])
     finally:
         app.dependency_overrides.pop(get_db, None)
         app.dependency_overrides.pop(get_current_user, None)

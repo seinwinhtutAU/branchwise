@@ -365,7 +365,7 @@ def _two_route_shipment(authed_client: TestClient) -> dict:
     payload["total_packages"] = 5
     payload["packages_sent_by_cargo"] = 5
     payload["stops"] = [
-        {"key": "y", "stop_name": "Yangon", "packages_received": 5},
+        {"key": "y", "stop_name": "Metro City", "packages_received": 5},
         {"key": "a", "parent_key": "y", "stop_name": "Gate A", "packages_received": 2, "is_gate": True},
         {"key": "b", "parent_key": "y", "stop_name": "Gate B", "packages_received": 3, "is_gate": True},
     ]
@@ -426,15 +426,15 @@ def test_goods_can_be_counted_at_a_stop_in_the_middle_of_the_route(authed_client
     branch = _make_branch(db_session)
     _make_user(db_session, UserRole.WHOLESALE, branch.id)
     shipment = _two_route_shipment(authed_client)
-    yangon = next(stop for stop in shipment["stops"] if stop["stop_name"] == "Yangon")
+    metro_city = next(stop for stop in shipment["stops"] if stop["stop_name"] == "Metro City")
 
     created = authed_client.post(
         "/api/wholesale/receivings",
-        json=_receiving_body(shipment["shipment_id"], stop_id=yangon["stop_id"], total_packages=4, gate="Yangon"),
+        json=_receiving_body(shipment["shipment_id"], stop_id=metro_city["stop_id"], total_packages=4, gate="Metro City"),
     )
     assert created.status_code == 201
     reread = authed_client.get(f"/api/wholesale/shipments/{shipment['shipment_id']}").json()
-    counted = next(stop for stop in reread["stops"] if stop["stop_name"] == "Yangon")
+    counted = next(stop for stop in reread["stops"] if stop["stop_name"] == "Metro City")
     assert counted["counted"] is True and counted["packages_received"] == 4
     # Counting a stop in the middle does not count as reaching a gate.
     assert reread["final_received_packages"] == 5
@@ -578,7 +578,7 @@ def test_cannot_delete_package_whose_goods_are_already_placed_in_warehouse(
         json={
             "voucher_id": voucher["voucher_id"],
             "from_location": "Gate 1",
-            "to_location": "Yangon",
+            "to_location": "Metro City",
             "moved_on": "2026-09-13",
             "auto_confirm": True,
             "lines": [{"stock_code": "A1001", "color_breakdown": "black1s", "unit": "set"}],

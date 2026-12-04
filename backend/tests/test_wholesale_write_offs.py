@@ -29,7 +29,7 @@ def test_shipment_leg_write_off_closes_the_route_and_is_audited(
             "total_quantity_pairs": 10,
             "packages_sent_by_cargo": 10,
             "stops": [
-                {"key": "y", "stop_name": "Yangon", "carrier_name": "Agent", "packages_received": 10},
+                {"key": "y", "stop_name": "Metro City", "carrier_name": "Agent", "packages_received": 10},
                 {"key": "g", "parent_key": "y", "stop_name": "Gate", "packages_received": 7, "is_gate": True},
             ],
         },
@@ -69,8 +69,8 @@ def test_repackaged_shipment_leg_corrects_the_count_without_creating_a_loss(
             "total_quantity_pairs": 10,
             "packages_sent_by_cargo": 5,
             "stops": [
-                {"key": "y", "stop_name": "Yangon", "carrier_name": "Agent", "packages_received": 3},
-                {"key": "m", "parent_key": "y", "stop_name": "Mawlamyine", "carrier_name": "Agent", "packages_received": 3},
+                {"key": "y", "stop_name": "Metro City", "carrier_name": "Agent", "packages_received": 3},
+                {"key": "m", "parent_key": "y", "stop_name": "Harbor City", "carrier_name": "Agent", "packages_received": 3},
                 {"key": "g", "parent_key": "m", "stop_name": "Gate", "is_gate": True},
             ],
         },
@@ -79,7 +79,7 @@ def test_repackaged_shipment_leg_corrects_the_count_without_creating_a_loss(
 
     result = authed_client.post(
         f"/api/wholesale/shipments/{created['shipment_id']}/write-off",
-        json={"stop_id": first_leg_id, "quantity": 5, "reason": "repackaged", "note": "Boxes split at Yangon"},
+        json={"stop_id": first_leg_id, "quantity": 5, "reason": "repackaged", "note": "Boxes split at Metro City"},
     )
 
     assert result.status_code == 201
@@ -328,7 +328,7 @@ def test_a_shipment_loss_can_be_undone_but_a_recount_cannot(
             "voucher_no": "VCH-UNDO", "supplier_name": "Factory", "carrier_name": "Cargo", "sent_on": "2026-09-15",
             "total_packages": 10, "total_quantity_pairs": 10, "packages_sent_by_cargo": 10,
             "stops": [
-                {"key": "y", "stop_name": "Yangon", "carrier_name": "Agent", "packages_received": 10},
+                {"key": "y", "stop_name": "Metro City", "carrier_name": "Agent", "packages_received": 10},
                 {"key": "g", "parent_key": "y", "stop_name": "Gate", "packages_received": 7, "is_gate": True},
             ],
         },

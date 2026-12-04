@@ -106,7 +106,7 @@ def test_settled_voucher_payment_is_capped_by_total_not_lifecycle(
         total_quantity_pairs=12,
         total_unit="pair",
         packages_sent_by_cargo=2,
-        stops=[ShipmentStop(leg_order=1, stop_name="Yangon", carrier_name="", packages_received=2, is_gate=True)],
+        stops=[ShipmentStop(leg_order=1, stop_name="Metro City", carrier_name="", packages_received=2, is_gate=True)],
     )
     db_session.add(shipment)
     db_session.flush()
@@ -117,7 +117,7 @@ def test_settled_voucher_payment_is_capped_by_total_not_lifecycle(
         stop_id=shipment.stops[0].id,
         shipment_no=shipment.shipment_no,
         received_on=date(2026, 9, 12),
-        gate="Yangon",
+        gate="Metro City",
         supplier_name=voucher["supplier_name"],
         voucher_no=voucher["voucher_no"],
     )
@@ -293,7 +293,7 @@ def test_voucher_delete_guard_blocked_with_shipments(authed_client: TestClient, 
         total_quantity_pairs=12,
         total_unit="pair",
         packages_sent_by_cargo=2,
-        stops=[ShipmentStop(leg_order=1, stop_name="Yangon", carrier_name="", packages_received=0, is_gate=True)],
+        stops=[ShipmentStop(leg_order=1, stop_name="Metro City", carrier_name="", packages_received=0, is_gate=True)],
     )
     db_session.add(shipment)
     db_session.commit()
@@ -324,7 +324,7 @@ def test_voucher_line_quantity_reduction_guard(authed_client: TestClient, db_ses
         total_quantity_pairs=12,
         total_unit="pair",
         packages_sent_by_cargo=2,
-        stops=[ShipmentStop(leg_order=1, stop_name="Yangon", carrier_name="", packages_received=0, is_gate=True)],
+        stops=[ShipmentStop(leg_order=1, stop_name="Metro City", carrier_name="", packages_received=0, is_gate=True)],
     )
     db_session.add(shipment)
     db_session.flush()

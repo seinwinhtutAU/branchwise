@@ -55,7 +55,7 @@ def _setup_two_vouchers_two_warehouses(db: Session) -> tuple[SupplierVoucher, Su
                 quantity_pairs=24,
                 buying_price=10000,
                 selling_price=15000,
-                customer_name="Ma Hla",
+                customer_name="Staff D",
             ),
             SupplierVoucherLine(
                 stock_code="B200",
@@ -89,7 +89,7 @@ def _setup_two_vouchers_two_warehouses(db: Session) -> tuple[SupplierVoucher, Su
                 quantity_pairs=12,
                 buying_price=12000,
                 selling_price=18000,
-                customer_name="Ma Hla",
+                customer_name="Staff D",
             ),
         ],
     )
@@ -252,16 +252,16 @@ def _setup_two_vouchers_two_warehouses(db: Session) -> tuple[SupplierVoucher, Su
 
 def test_cross_voucher_multi_warehouse_customer_delivery(authed_client: TestClient, db_session: Session):
     v1, v2 = _setup_two_vouchers_two_warehouses(db_session)
-    line1 = next(l for l in v1.lines if l.customer_name == "Ma Hla")
+    line1 = next(l for l in v1.lines if l.customer_name == "Staff D")
     line2 = v2.lines[0]
 
     res = authed_client.post(
         "/api/wholesale/customers/deliveries/batch",
         json={
-            "customer_name": "Ma Hla",
+            "customer_name": "Staff D",
             "location": "Main WH",
             "delivered_on": "2026-11-25",
-            "delivery_address": "84th St, Mandalay",
+            "delivery_address": "84th St, North City",
             "packages_count": 3,
             "note": "Express Cargo",
             "items": [
@@ -290,7 +290,7 @@ def test_cross_voucher_multi_warehouse_customer_delivery(authed_client: TestClie
     assert rows[1]["voucher_no"] == "SV-002"
     assert rows[1]["location"] == "Annex WH"
 
-    list_res = authed_client.get("/api/wholesale/customers/deliveries", params={"customer_name": "Ma Hla"})
+    list_res = authed_client.get("/api/wholesale/customers/deliveries", params={"customer_name": "Staff D"})
     assert list_res.status_code == 200
     listed = list_res.json()
     assert len(listed) == 2
@@ -307,7 +307,7 @@ def test_customer_running_ledger_payment_allows_lump_sum_and_advance(authed_clie
     res = authed_client.post(
         "/api/wholesale/customers/payments",
         json={
-            "customer_name": "Ma Hla",
+            "customer_name": "Staff D",
             "paid_on": "2026-11-25",
             "currency_code": "MMK",
             "amount": 600000,
@@ -318,15 +318,15 @@ def test_customer_running_ledger_payment_allows_lump_sum_and_advance(authed_clie
     created = res.json()
     assert created["voucher_id"] is None
     assert created["amount"] == 600000.0
-    assert created["customer_name"] == "Ma Hla"
+    assert created["customer_name"] == "Staff D"
 
-    list_res = authed_client.get("/api/wholesale/customers/payments", params={"customer_name": "Ma Hla"})
+    list_res = authed_client.get("/api/wholesale/customers/payments", params={"customer_name": "Staff D"})
     assert list_res.status_code == 200
     assert len(list_res.json()) == 1
 
     del_res = authed_client.delete(f"/api/wholesale/customers/payments/{created['payment_id']}")
     assert del_res.status_code == 204
-    assert authed_client.get("/api/wholesale/customers/payments", params={"customer_name": "Ma Hla"}).json() == []
+    assert authed_client.get("/api/wholesale/customers/payments", params={"customer_name": "Staff D"}).json() == []
 
 
 def test_direct_stock_delivery_multi_customer_and_company_stock(authed_client: TestClient, db_session: Session):
@@ -348,7 +348,7 @@ def test_direct_stock_delivery_multi_customer_and_company_stock(authed_client: T
     db_session.add(company_line)
     db_session.flush()
     # Receive/stock 1 more set of A100 black in Main WH so total A100 in Main WH is 30+ pairs
-    line1 = next(l for l in v1.lines if l.customer_name == "Ma Hla")
+    line1 = next(l for l in v1.lines if l.customer_name == "Staff D")
 
     res = authed_client.post(
         "/api/wholesale/customers/deliveries/from-stock",
@@ -359,7 +359,7 @@ def test_direct_stock_delivery_multi_customer_and_company_stock(authed_client: T
             "note": "Morning Dispatch",
             "items": [
                 {
-                    "customer_name": "Ma Hla",
+                    "customer_name": "Staff D",
                     "voucher_line_id": line1.id,
                     "stock_code": "A100",
                     "location": "Main WH",
@@ -381,7 +381,7 @@ def test_direct_stock_delivery_multi_customer_and_company_stock(authed_client: T
     assert res.status_code == 201, res.text
     rows = res.json()
     assert len(rows) == 2
-    assert {r["customer_name"] for r in rows} == {"Ma Hla", "Daw Su"}
+    assert {r["customer_name"] for r in rows} == {"Staff D", "Daw Su"}
 
     all_deliveries = authed_client.get("/api/wholesale/customers/deliveries")
     assert all_deliveries.status_code == 200
@@ -404,13 +404,13 @@ def test_direct_stock_delivery_multi_customer_and_company_stock(authed_client: T
 
 def test_cross_voucher_delivery_rolls_back_on_error(authed_client: TestClient, db_session: Session):
     v1, v2 = _setup_two_vouchers_two_warehouses(db_session)
-    line1 = next(l for l in v1.lines if l.customer_name == "Ma Hla")
+    line1 = next(l for l in v1.lines if l.customer_name == "Staff D")
     line2 = v2.lines[0]
 
     res = authed_client.post(
         "/api/wholesale/customers/deliveries/batch",
         json={
-            "customer_name": "Ma Hla",
+            "customer_name": "Staff D",
             "location": "Main WH",
             "delivered_on": "2026-11-25",
             "items": [
@@ -577,7 +577,7 @@ def test_color_override_audit_and_unassigned_multi_voucher_split(
                 quantity_pairs=30,
                 buying_price=10000,
                 selling_price=15000,
-                customer_name="Ma Hla",
+                customer_name="Staff D",
             ),
             SupplierVoucherLine(
                 stock_code="Y600",
@@ -589,7 +589,7 @@ def test_color_override_audit_and_unassigned_multi_voucher_split(
                 quantity_pairs=30,
                 buying_price=10000,
                 selling_price=15000,
-                customer_name="Ma Hla",
+                customer_name="Staff D",
             ),
         ],
     )
@@ -684,7 +684,7 @@ def test_color_override_audit_and_unassigned_multi_voucher_split(
     no_override = authed_client.post(
         "/api/wholesale/customers/deliveries/batch",
         json={
-            "customer_name": "Ma Hla",
+            "customer_name": "Staff D",
             "location": "Main WH",
             "delivered_on": "2026-11-25",
             "items": [
@@ -703,7 +703,7 @@ def test_color_override_audit_and_unassigned_multi_voucher_split(
     no_unassigned_override = authed_client.post(
         "/api/wholesale/customers/deliveries/batch",
         json={
-            "customer_name": "Ma Hla",
+            "customer_name": "Staff D",
             "location": "Main WH",
             "delivered_on": "2026-11-25",
             "items": [
@@ -723,7 +723,7 @@ def test_color_override_audit_and_unassigned_multi_voucher_split(
     res = authed_client.post(
         "/api/wholesale/customers/deliveries/batch",
         json={
-            "customer_name": "Ma Hla",
+            "customer_name": "Staff D",
             "location": "Main WH",
             "delivered_on": "2026-11-25",
             "items": [
@@ -779,7 +779,7 @@ def test_color_override_audit_and_unassigned_multi_voucher_split(
             "location": "Main WH",
             "items": [
                 {
-                    "customer_name": "Ma Hla",
+                    "customer_name": "Staff D",
                     "voucher_line_id": None,
                     "stock_code": "Y600",
                     "color_breakdown": "blue2s",
@@ -818,7 +818,7 @@ def test_update_voucher_line_selling_price_mmk_and_thb(
     authed_client: TestClient, db_session: Session
 ):
     v1, _ = _setup_two_vouchers_two_warehouses(db_session)
-    line1 = next(ln for ln in v1.lines if ln.customer_name == "Ma Hla")
+    line1 = next(ln for ln in v1.lines if ln.customer_name == "Staff D")
 
     # Update via THB
     res_thb = authed_client.patch(
@@ -855,7 +855,7 @@ def test_update_voucher_line_product_meta(
     authed_client: TestClient, db_session: Session
 ):
     v1, _ = _setup_two_vouchers_two_warehouses(db_session)
-    line1 = next(ln for ln in v1.lines if ln.customer_name == "Ma Hla")
+    line1 = next(ln for ln in v1.lines if ln.customer_name == "Staff D")
 
     res = authed_client.patch(
         f"/api/wholesale/supplier-vouchers/lines/{line1.id}/product-meta",
@@ -899,7 +899,7 @@ def test_admin_customer_payment_visible_to_wholesale_user(
     post_res = authed_client.post(
         "/api/wholesale/customers/payments",
         json={
-            "customer_name": "Ma Hla",
+            "customer_name": "Staff D",
             "paid_on": "2026-11-25",
             "currency_code": "MMK",
             "amount": 48000,
@@ -914,7 +914,7 @@ def test_admin_customer_payment_visible_to_wholesale_user(
         voucher_id=None,
         order_id=None,
         direction="customer",
-        customer_name="Ma Hla",
+        customer_name="Staff D",
         paid_on=date(2026, 11, 24),
         amount=12000,
         currency_code="MMK",
@@ -930,7 +930,7 @@ def test_admin_customer_payment_visible_to_wholesale_user(
     db_session.commit()
 
     list_res = authed_client.get(
-        "/api/wholesale/customers/payments", params={"customer_name": "Ma Hla"}
+        "/api/wholesale/customers/payments", params={"customer_name": "Staff D"}
     )
     assert list_res.status_code == 200, list_res.text
     rows = list_res.json()
@@ -960,7 +960,7 @@ def test_voucher_costs_sync_across_receiving_lifecycle(
                 quantity_pairs=12,
                 buying_price=10000,
                 selling_price=20000,
-                customer_name="Ma Hla",
+                customer_name="Staff D",
             )
         ],
     )
@@ -994,7 +994,7 @@ def test_voucher_costs_sync_across_receiving_lifecycle(
             "total_quantity_pairs": 12,
             "total_unit": "set",
             "packages_sent_by_cargo": 1,
-            "stops": [{"key": "gate", "stop_name": "Magway gate", "is_gate": True}],
+            "stops": [{"key": "gate", "stop_name": "West District gate", "is_gate": True}],
         },
     )
     assert shp.status_code == 201, shp.text
@@ -1003,7 +1003,7 @@ def test_voucher_costs_sync_across_receiving_lifecycle(
         json={
             "shipment_id": shp.json()["shipment_id"],
             "stop_id": shp.json()["stops"][0]["stop_id"],
-            "gate": "Magway gate",
+            "gate": "West District gate",
             "received_on": "2026-11-22",
             "total_packages": 1,
             "total_quantity_pairs": 12,
@@ -1038,16 +1038,16 @@ def test_voucher_costs_sync_across_receiving_lifecycle(
 
 def test_update_and_delete_customer_delivery_batch(authed_client: TestClient, db_session: Session):
     v1, v2 = _setup_two_vouchers_two_warehouses(db_session)
-    line1 = next(l for l in v1.lines if l.customer_name == "Ma Hla")
+    line1 = next(l for l in v1.lines if l.customer_name == "Staff D")
     line2 = v2.lines[0]
 
     res = authed_client.post(
         "/api/wholesale/customers/deliveries/batch",
         json={
-            "customer_name": "Ma Hla",
+            "customer_name": "Staff D",
             "location": "Main WH",
             "delivered_on": "2026-11-25",
-            "delivery_address": "Yangon",
+            "delivery_address": "Metro City",
             "packages_count": 2,
             "note": "Initial note",
             "items": [
@@ -1103,7 +1103,7 @@ def test_update_customer_payment(authed_client: TestClient, db_session: Session)
     create_res = authed_client.post(
         "/api/wholesale/customers/payments",
         json={
-            "customer_name": "Ma Hla",
+            "customer_name": "Staff D",
             "paid_on": "2026-11-25",
             "currency_code": "MMK",
             "amount": 100000,
@@ -1168,11 +1168,11 @@ def test_mixed_dispatch_is_atomic_and_replays_the_original_receipt(
         "packages_count": 3,
         "items": [
             {
-                "customer_name": "Ma Hla", "stock_code": "A100", "voucher_line_id": line.id,
+                "customer_name": "Staff D", "stock_code": "A100", "voucher_line_id": line.id,
                 "color_breakdown": "black2s", "selling_price": 16000,
             },
             {
-                "customer_name": "Ma Hla", "stock_code": "A100", "color_breakdown": "black50s",
+                "customer_name": "Staff D", "stock_code": "A100", "color_breakdown": "black50s",
                 "selling_currency_code": "THB", "original_selling_price": 150, "selling_exchange_rate": 120,
             },
         ],
@@ -1239,7 +1239,7 @@ def test_selected_admin_branch_excludes_other_and_unassigned_receipts(
     admin.branch_id = None
     for branch_id, amount in ((first.branch_id, 10), (other.id, 20), (None, 99)):
         db_session.add(WholesalePayment(
-            branch_id=branch_id, direction="customer", customer_name="Ma Hla", amount=amount,
+            branch_id=branch_id, direction="customer", customer_name="Staff D", amount=amount,
             paid_on=date(2026, 11, 25), currency_code="MMK", recorded_by_user_id=admin.id,
         ))
     db_session.commit()
@@ -1309,7 +1309,7 @@ def test_supplier_and_customer_receipts_keep_separate_ledger_totals(
     ):
         db_session.add(WholesalePayment(
             branch_id=voucher.branch_id, voucher_id=voucher_id, direction=direction,
-            customer_name="Ma Hla" if direction == "customer" else "", paid_on=paid_on,
+            customer_name="Staff D" if direction == "customer" else "", paid_on=paid_on,
             amount=amount, currency_code="MMK", recorded_by_user_id="test-user-id",
         ))
     db_session.commit()

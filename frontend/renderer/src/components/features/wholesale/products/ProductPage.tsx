@@ -6,6 +6,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type Session } from "@renderer/lib/auth";
 import { fetchJson } from "@renderer/lib/queryClient";
 import { useToast } from "@renderer/lib/useToast";
+import { hasTextSelection } from "@renderer/lib/selection";
 import { cn } from "@renderer/lib/utils";
 import { Button } from "@renderer/components/ui/Button";
 import { Select } from "@renderer/components/ui/Select";
@@ -1149,6 +1150,7 @@ export function ProductPage({
                   role="button"
                   tabIndex={0}
                   onClick={() => {
+                    if (hasTextSelection()) return;
                     setSelectedStockCode(item.stock_code);
                     setMobileShowDetail(true);
                   }}
@@ -1186,7 +1188,7 @@ export function ProductPage({
                         <div className="flex items-center gap-2">
                           <span
                             className={cn(
-                              "font-bold font-mono text-sm",
+                              "select-text font-bold font-mono text-sm",
                               isSelected ? "text-brand" : "text-text-primary",
                               isInactive && "line-through text-text-muted",
                             )}

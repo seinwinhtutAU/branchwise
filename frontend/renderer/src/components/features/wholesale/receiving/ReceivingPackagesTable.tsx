@@ -43,7 +43,10 @@ import {
   type ReceivingPackage,
 } from "@renderer/components/features/wholesale/receiving/receivings";
 import { type PendingNeedProduct } from "./receivingsApi";
-import { formatSets } from "@renderer/components/features/wholesale/shared/units";
+import {
+  formatSets,
+  formatTotalSets,
+} from "@renderer/components/features/wholesale/shared/units";
 import {
   STOCK_CODES,
   canonicalStockCode,
@@ -769,20 +772,47 @@ export function ReceivingPackagesTable({
             )}
           </div>
 
-          <div className="flex h-12 shrink-0 items-center justify-between border-t border-border/80 bg-bg-base px-3 text-[13px]">
-            <span className="text-text-muted">Total counted</span>
-            <span className="font-mono font-semibold text-text-primary">
-              {standalone ? (
-                formatSets(counted)
-              ) : (
+          <div className="flex min-h-12 shrink-0 items-center justify-between gap-2 border-t border-border/80 bg-bg-base px-3 py-2 text-[13px]">
+            {(() => {
+              const totalProducts = receiving.packages.reduce(
+                (sum, pkg) =>
+                  sum +
+                  pkg.items.filter(
+                    (item) =>
+                      item.stock_code.trim() ||
+                      (item.quantity_pairs ?? 0) > 0 ||
+                      item.quantity > 0,
+                  ).length,
+                0,
+              );
+              return (
                 <>
-                  <span className={cn(counted > expectedPairs && "text-error")}>
-                    {formatSets(counted)}
-                  </span>{" "}
-                  / {formatSets(expectedPairs)}
+                  <span className="text-text-muted">Total</span>
+                  <div className="text-right">
+                    <div className="font-mono font-semibold text-text-primary">
+                      {standalone ? (
+                        formatTotalSets(counted)
+                      ) : (
+                        <>
+                          <span
+                            className={cn(
+                              counted > expectedPairs && "text-error",
+                            )}
+                          >
+                            {formatTotalSets(counted)}
+                          </span>{" "}
+                          / {formatTotalSets(expectedPairs)}
+                        </>
+                      )}
+                    </div>
+                    <div className="text-[11px] text-text-muted">
+                      {totalProducts}{" "}
+                      {totalProducts === 1 ? "product" : "products"}
+                    </div>
+                  </div>
                 </>
-              )}
-            </span>
+              );
+            })()}
           </div>
         </aside>
 
@@ -1005,7 +1035,7 @@ export function ReceivingPackagesTable({
                   {activePackage.items.length === 1 ? "product" : "products"}
                 </span>
                 <span className="font-mono text-[13px] font-bold text-text-primary">
-                  {formatSets(packagePairs(activePackage))}
+                  {formatTotalSets(packagePairs(activePackage))}
                 </span>
               </div>
             </>

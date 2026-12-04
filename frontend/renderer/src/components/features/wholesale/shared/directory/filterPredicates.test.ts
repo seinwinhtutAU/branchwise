@@ -32,7 +32,7 @@ function makeOrder(overrides: Partial<CustomerOrder>): CustomerOrder {
     order_no: "ORD-001",
     customer_name: "Aung Aung",
     customer_phone: "0912345678",
-    customer_address: "Yangon",
+    customer_address: "Metro City",
     order_date: "2026-09-01",
     total_quantity_pairs: 100,
     delivered_quantity_pairs: 0,
@@ -517,7 +517,7 @@ describe("Customer Directory Search by Info and Stock Code", () => {
     id: "c-1",
     name: "Daw Mya",
     phone: "09987654321",
-    address: "Mandalay 78th St",
+    address: "North City 78th St",
     active: true,
     totalOrders: 1,
     totalSpent: 100000,
@@ -552,7 +552,7 @@ describe("Customer Directory Search by Info and Stock Code", () => {
 
   it("matches customer by phone or address", () => {
     expect(matchesCustomerSearch(customer, [orderWithShoes], "09987")).toBe(true);
-    expect(matchesCustomerSearch(customer, [orderWithShoes], "Mandalay")).toBe(true);
+    expect(matchesCustomerSearch(customer, [orderWithShoes], "North City")).toBe(true);
   });
 
   it("matches customer by canonical stock code", () => {

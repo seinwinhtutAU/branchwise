@@ -51,7 +51,7 @@ function SellingInvoice({
     <div className="space-y-3">
       {" "}
       <p className="text-xs text-text-muted">
-        Date: {soldOn} · Regional Warehouse (Original) · MMK
+        Date: {soldOn} · Central Warehouse (Original) · MMK
       </p>
       <div className="overflow-auto rounded border border-border">
         <table className="w-full text-left text-sm">
@@ -307,7 +307,7 @@ export function WarehouseSelling({ session }: { session: Session }) {
               </Button>
             </div>
             <p className="text-sm">
-              Regional Warehouse (Original) · Payment recording is separate.
+              Central Warehouse (Original) · Payment recording is separate.
             </p>
             {saved ? (
               <>
