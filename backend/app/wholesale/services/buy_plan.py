@@ -12,6 +12,7 @@ from app.wholesale.services import query_views
 from app.wholesale.services.colors import color_qty_pairs_by_color
 from app.wholesale.models.entities import WholesaleUnit
 from app.wholesale.services.inventory import available_color_pairs_for_stock_code
+from app.wholesale.services.master_data import resolve_stock_code, stock_code_identity_map
 
 
 def _key(value: str) -> str:
@@ -83,16 +84,21 @@ def what_to_buy(db: Session, branch_id: str | None) -> list[dict]:
     """Rows from the Suppliers page: waiting, free, incoming and short quantities by colour."""
     orders = [order for order in query_views._orders(db, branch_id) if order["order_status"] != "cancelled"]
     vouchers = query_views._vouchers(db, branch_id)
+    code_map = stock_code_identity_map(db)
+    code_for = lambda raw: code_map.get(raw.strip().casefold(), raw.strip().upper())
+
     incoming: dict[str, dict[str, int]] = defaultdict(dict)
     for voucher in vouchers:
         for line in voucher["lines"]:
-            _add(incoming[line["stock_code"].casefold()], _incoming_colors(line))
+            canonical = code_for(line["stock_code"]).casefold()
+            _add(incoming[canonical], _incoming_colors(line))
 
     reserved: dict[str, dict[str, int]] = defaultdict(dict)
     for order in orders:
         for line in order["lines"]:
+            canonical = code_for(line["stock_code"]).casefold()
             _add(
-                reserved[line["stock_code"].casefold()],
+                reserved[canonical],
                 effective_allocated_color_pairs_from_dict(line),
             )
 
@@ -100,14 +106,15 @@ def what_to_buy(db: Session, branch_id: str | None) -> list[dict]:
     for order in sorted(orders, key=lambda item: (item["order_date"], item["order_no"])):
         for line in order["lines"]:
             supplier = line["supplier_name"].strip() or "No supplier on file yet"
-            grouped[(_key(supplier), line["stock_code"].casefold())].append((order, line))
+            canonical = code_for(line["stock_code"]).casefold()
+            grouped[(_key(supplier), canonical)].append((order, line))
 
     rows: list[dict] = []
     for (_, code), entries in grouped.items():
         supplier = entries[0][1]["supplier_name"].strip() or "No supplier on file yet"
         available = {
             _key(color): pairs
-            for color, pairs in available_color_pairs_for_stock_code(db, branch_id, entries[0][1]["stock_code"]).items()
+            for color, pairs in available_color_pairs_for_stock_code(db, branch_id, code).items()
         }
         _take_from(available, reserved[code])
         free = dict(available)
@@ -137,11 +144,13 @@ def what_to_buy(db: Session, branch_id: str | None) -> list[dict]:
         if not to_buy:
             continue
         first = entries[0][1]
+        canonical_raw = code_for(first["stock_code"])
+        canonical_prod = resolve_stock_code(db, canonical_raw).canonical_product
         rows.append(
             {
                 "supplier": supplier,
-                "stock_code": first["stock_code"],
-                "product": first["description"],
+                "stock_code": canonical_prod.stock_code if canonical_prod else canonical_raw,
+                "product": (canonical_prod.description if canonical_prod and canonical_prod.description else first["description"]),
                 "to_buy": to_buy,
                 "waiting": waiting,
                 "available": free,

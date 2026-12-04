@@ -1,31 +1,21 @@
-import React, { useState } from "react";
-import {} from "@tanstack/react-query";
+import React, { useEffect, useRef, useState } from "react";
 import { useExplainScreen } from "@renderer/components/features/explain/explainContext";
 import { type Session } from "@renderer/lib/auth";
-import {} from "@renderer/lib/queryClient";
-import {} from "@renderer/lib/utils";
 import { Button } from "@renderer/components/ui/Button";
+import { Input } from "@renderer/components/ui/Input";
+import { cleanDecimal, numberOfText } from "@renderer/lib/decimalText";
+import { useToast } from "@renderer/lib/useToast";
 import { Spinner } from "@renderer/components/ui/Spinner";
 import {
   PlusIcon,
-  PurchaseIcon,
   TruckIcon,
   WarehouseIcon,
   DollarIcon,
 } from "@renderer/components/ui/icons";
-import {} from "@renderer/components/features/wholesale/shared/queryKeys";
 import { useHydrateMasterData } from "@renderer/components/features/wholesale/masterData/masterData";
-import {
-  orderBalance,
-  paymentStatus,
-} from "@renderer/components/features/wholesale/orders/customerOrders";
-import { readyToDeliverPairs } from "@renderer/components/features/wholesale/orders/orderColorUtils";
 import { gateStops } from "@renderer/components/features/wholesale/delivery/shipments";
-import {} from "@renderer/components/features/wholesale/receiving/toReceive";
 import { formatKyat } from "@renderer/components/features/wholesale/shared/shared";
 import { formatSets } from "@renderer/components/features/wholesale/shared/units";
-import {} from "@renderer/components/features/wholesale/vouchers/whatToBuy";
-import { UNASSIGNED_SUPPLIER } from "@renderer/components/features/wholesale/vouchers/types";
 import {
   paidAmount,
   voucherBalance,
@@ -34,9 +24,13 @@ import { TodayCard, TodayRow } from "./TodayCard";
 import { useTodayData } from "./useTodayData";
 import { TabBar } from "@renderer/components/ui/Tabs";
 import { openedCount } from "@renderer/components/features/wholesale/receiving/receivings";
+import { formatRate } from "@renderer/components/features/wholesale/shared/currency";
+import { FloatingLayer } from "@renderer/components/features/wholesale/shared/ui";
 
 export interface WholesaleTodayDashboardProps {
   session: Session;
+  todayRate: number;
+  onUpdateTodayRate: (rate: number) => Promise<unknown>;
   onOpenRecord?: (target: {
     shipmentId?: string | null;
     stopId?: string | null;
@@ -45,6 +39,7 @@ export interface WholesaleTodayDashboardProps {
       | "newPurchase"
       | "whatToBuy"
       | "order"
+      | "deliver"
       | "voucher"
       | "shipment"
       | "receiving"
@@ -66,6 +61,8 @@ export interface WholesaleTodayDashboardProps {
 
 export function WholesaleTodayDashboard({
   session,
+  todayRate,
+  onUpdateTodayRate,
   onOpenRecord,
 }: WholesaleTodayDashboardProps): React.JSX.Element {
   // Master data hydration
@@ -76,24 +73,43 @@ export function WholesaleTodayDashboard({
 
   // Money card state
   const [moneyTab, setMoneyTab] = useState<"collect" | "pay">("collect");
-  const openOrder = (orderId: string, focus?: string): void =>
-    onOpenRecord?.({ kind: "order", id: orderId, focus });
+  const showToast = useToast();
+  const [rateDraft, setRateDraft] = useState("");
+  const [savingRate, setSavingRate] = useState(false);
+  const [rateEditorOpen, setRateEditorOpen] = useState(false);
+  const rateAnchorRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    setRateDraft(todayRate > 0 ? String(todayRate) : "");
+  }, [todayRate]);
+  const parsedRate = numberOfText(rateDraft);
+  async function saveTodayRate(): Promise<void> {
+    if (parsedRate <= 0) return;
+    setSavingRate(true);
+    try {
+      await onUpdateTodayRate(parsedRate);
+      showToast("success", "Today’s THB rate updated.");
+      setRateEditorOpen(false);
+    } catch {
+      showToast("error", "Could not update today’s THB rate.");
+    } finally {
+      setSavingRate(false);
+    }
+  }
   const {
-    orders,
     vouchers,
     shipments,
-    readyOrders,
     toReceive,
     toCount,
-    toBuyGroups,
-    paymentOrders,
     payVouchers,
+    collectCustomers,
+    readyCustomers,
     toPayTotal,
     toCollectTotal,
     isLoading,
+    isFetching,
   } = useTodayData(session);
 
-  if (isLoading && orders.length === 0 && vouchers.length === 0) {
+  if (isLoading && vouchers.length === 0) {
     return (
       <div className="flex h-64 items-center justify-center">
         <Spinner className="h-6 w-6 text-brand" />
@@ -103,20 +119,99 @@ export function WholesaleTodayDashboard({
 
   return (
     <div className="w-full space-y-4 pb-10 text-text-primary">
-      <div className="flex items-center justify-between gap-3">
-        <h2 className="text-base font-bold">Today</h2>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <div className="flex items-center gap-2">
+            <h2 className="text-base font-bold">Today</h2>
+            {isFetching && !isLoading && (
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-brand-subtle px-2 py-0.5 text-[11px] font-medium text-brand">
+                <Spinner className="h-2.5 w-2.5 text-brand" />
+                Syncing...
+              </span>
+            )}
+          </div>
+          <div className="mt-1 flex items-center gap-1.5 text-xs text-text-muted">
+            <span>THB rate:</span>
+            <span className="font-semibold tabular-nums text-text-secondary">
+              {todayRate > 0
+                ? `1 THB = ${formatRate(todayRate)} MMK`
+                : "Not set"}
+            </span>
+            <button
+              ref={rateAnchorRef}
+              type="button"
+              className="rounded px-1 py-0.5 font-semibold text-brand hover:bg-brand-subtle focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+              aria-expanded={rateEditorOpen}
+              onClick={() => setRateEditorOpen((open) => !open)}
+            >
+              Edit
+            </button>
+          </div>
+          {rateEditorOpen && (
+            <FloatingLayer
+              anchorRef={rateAnchorRef}
+              className="w-72 rounded-xl border border-border bg-bg-base p-3 text-left shadow-xl animate-fade-in"
+            >
+              <div className="text-[13px] font-semibold text-text-primary">
+                Today’s THB rate
+              </div>
+              <p className="mt-0.5 text-xs text-text-muted">
+                New THB prices and payments use this rate. Saved records keep
+                their own rate.
+              </p>
+              <div className="mt-3 flex items-center gap-1.5 text-xs text-text-muted">
+                <span className="whitespace-nowrap">1 THB =</span>
+                <Input
+                  aria-label="Today's THB exchange rate"
+                  value={rateDraft}
+                  onChange={(event) =>
+                    setRateDraft(cleanDecimal(event.target.value))
+                  }
+                  inputMode="decimal"
+                  placeholder="Rate"
+                  autoFocus
+                  size="sm"
+                  className="h-8 text-right font-mono"
+                  onKeyDown={(event) => {
+                    if (event.key === "Escape") setRateEditorOpen(false);
+                    if (
+                      event.key === "Enter" &&
+                      parsedRate > 0 &&
+                      !savingRate &&
+                      parsedRate !== todayRate
+                    ) {
+                      void saveTodayRate();
+                    }
+                  }}
+                />
+                <span className="whitespace-nowrap">MMK</span>
+              </div>
+              <div className="mt-3 flex justify-end gap-2">
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => setRateEditorOpen(false)}
+                >
+                  Cancel
+                </Button>
+                <Button
+                  size="sm"
+                  loading={savingRate}
+                  disabled={
+                    savingRate || parsedRate <= 0 || parsedRate === todayRate
+                  }
+                  onClick={() => void saveTodayRate()}
+                >
+                  Save rate
+                </Button>
+              </div>
+            </FloatingLayer>
+          )}
+        </div>
         <div className="flex items-center gap-2">
           <Button
             size="sm"
             variant="primary"
-            onClick={() => onOpenRecord?.({ kind: "newSale" })}
-          >
-            <PlusIcon className="mr-1 h-3.5 w-3.5" />
-            New order
-          </Button>
-          <Button
-            size="sm"
-            variant="secondary"
             onClick={() => onOpenRecord?.({ kind: "newPurchase" })}
           >
             <PlusIcon className="mr-1 h-3.5 w-3.5" />
@@ -125,35 +220,37 @@ export function WholesaleTodayDashboard({
         </div>
       </div>
 
-      <div className="grid grid-cols-1 gap-4 lg:h-[calc(100vh-10.5rem)] lg:min-h-[480px] lg:grid-cols-2 lg:grid-rows-2">
+      <div className="grid grid-cols-1 gap-4 lg:h-[calc(100vh-10.5rem)] lg:min-h-[480px] lg:grid-cols-3">
         <TodayCard
           tone="brand"
           icon={<TruckIcon className="h-4 w-4" />}
-          title="Deliver"
-          total={readyOrders.length}
-          headline={`${readyOrders.length} order${readyOrders.length === 1 ? "" : "s"}`}
-          empty="No orders are ready to deliver."
+          title="Sell"
+          total={readyCustomers.length}
+          headline={`${readyCustomers.length} customer${readyCustomers.length === 1 ? "" : "s"}`}
+          empty="No customer items are waiting to be sold."
         >
-          {readyOrders.map((order) => {
-            const bal = orderBalance(order);
-            const ready = order.lines.reduce(
-              (acc, line) => acc + readyToDeliverPairs(line),
-              0,
-            );
-            return (
-              <TodayRow
-                key={order.order_id}
-                tone="brand"
-                title={order.customer_name}
-                note={order.order_no}
-                figure={formatSets(ready)}
-                chip={bal > 0 ? undefined : "Paid"}
-                actionLabel="Deliver"
-                onClick={() => openOrder(order.order_id)}
-                onAction={() => openOrder(order.order_id, "deliver")}
-              />
-            );
-          })}
+          {readyCustomers.map(({ customerName, pendingPairs, itemCount, orderDateCount }) => (
+            <TodayRow
+              key={customerName}
+              tone="brand"
+              title={customerName}
+              note={`${itemCount} ${itemCount === 1 ? "item" : "items"} · ${orderDateCount} ${orderDateCount === 1 ? "date" : "dates"}`}
+              figure={formatSets(pendingPairs)}
+              actionLabel="Sell"
+              onClick={() =>
+                onOpenRecord?.({
+                  kind: "deliver",
+                  referenceNo: customerName,
+                })
+              }
+              onAction={() =>
+                onOpenRecord?.({
+                  kind: "deliver",
+                  referenceNo: customerName,
+                })
+              }
+            />
+          ))}
         </TodayCard>
 
         <TodayCard
@@ -246,44 +343,13 @@ export function WholesaleTodayDashboard({
         </TodayCard>
 
         <TodayCard
-          tone="warning"
-          icon={<PurchaseIcon className="h-4 w-4" />}
-          title="Buy"
-          total={toBuyGroups.length}
-          headline={`${formatSets(toBuyGroups.reduce((sum, g) => sum + g.pairs, 0))} to buy`}
-          empty="Customers are not waiting for anything to be bought."
-        >
-          {toBuyGroups.map((group) => {
-            const open = (): void =>
-              onOpenRecord?.({
-                kind: "whatToBuy",
-                prefill: { supplier: group.supplierName },
-              });
-            return (
-              <TodayRow
-                key={group.supplierName}
-                tone="warning"
-                title={
-                  group.supplierName === UNASSIGNED_SUPPLIER
-                    ? "No supplier yet"
-                    : group.supplierName
-                }
-                note={`${group.products} product${group.products === 1 ? "" : "s"}`}
-                figure={formatSets(group.pairs)}
-                actionLabel="What to buy"
-                onClick={open}
-                onAction={open}
-              />
-            );
-          })}
-        </TodayCard>
-
-        <TodayCard
           tone="success"
           icon={<DollarIcon className="h-4 w-4" />}
           title="Money"
           total={
-            moneyTab === "collect" ? paymentOrders.length : payVouchers.length
+            moneyTab === "collect"
+              ? collectCustomers.length
+              : payVouchers.length
           }
           headline={formatKyat(
             moneyTab === "collect" ? toCollectTotal : toPayTotal,
@@ -302,7 +368,7 @@ export function WholesaleTodayDashboard({
                 {
                   id: "collect",
                   label: "Collect",
-                  count: paymentOrders.length,
+                  count: collectCustomers.length,
                 },
                 { id: "pay", label: "Pay", count: payVouchers.length },
               ]}
@@ -313,20 +379,25 @@ export function WholesaleTodayDashboard({
           }
         >
           {moneyTab === "collect"
-            ? paymentOrders.map((order) => {
-                const partly = paymentStatus(order) === "partial";
+            ? collectCustomers.map((c) => {
+                const partly = c.totalCollected > 0;
+                const open = (): void =>
+                  onOpenRecord?.({
+                    kind: "customer",
+                    referenceNo: c.customerName,
+                  });
                 return (
                   <TodayRow
-                    key={order.order_id}
+                    key={c.customerName}
                     tone="success"
-                    title={order.customer_name}
-                    note={order.order_no}
-                    figure={formatKyat(orderBalance(order))}
-                    chip={partly ? "Partly paid" : "Not paid"}
-                    chipWarn={partly}
+                    title={c.customerName}
+                    note="Customer account"
+                    figure={formatKyat(c.balanceDue)}
+                    chip={partly ? "Partly paid" : "Unpaid"}
+                    chipWarn
                     actionLabel="Collect"
-                    onClick={() => openOrder(order.order_id)}
-                    onAction={() => openOrder(order.order_id, "payments")}
+                    onClick={open}
+                    onAction={open}
                   />
                 );
               })
@@ -345,15 +416,10 @@ export function WholesaleTodayDashboard({
                     title={voucher.supplier_name}
                     note={voucher.voucher_no}
                     figure={formatKyat(voucherBalance(voucher))}
-                    chip={partly ? "Partly paid" : "Not paid"}
-                    chipWarn={partly}
+                    chip={partly ? "Partly paid" : "Unpaid"}
+                    chipWarn
                     actionLabel="Pay"
-                    onClick={() =>
-                      onOpenRecord?.({
-                        kind: "voucher",
-                        id: voucher.voucher_id,
-                      })
-                    }
+                    onClick={open}
                     onAction={open}
                   />
                 );

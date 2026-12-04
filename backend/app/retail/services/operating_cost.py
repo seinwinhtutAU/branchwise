@@ -64,16 +64,25 @@ def parse_salary_month(sheet: str) -> tuple[int, int] | None:
     return (int(match.group(2)), month) if month else None
 
 
-def _salary_share(db: Session, branch_ids: list[str], start: date, end: date) -> float | None:
-    rows = (
-        db.query(SalaryRecord.source_sheet, func.sum(SalaryRecord.salary + func.coalesce(SalaryRecord.bonus, 0)))
+def _salary_rows(db: Session, branch_ids: list[str]):
+    if not branch_ids:
+        return []
+    return (
+        db.query(
+            SalaryRecord.branch_id,
+            SalaryRecord.source_sheet,
+            func.sum(SalaryRecord.salary + func.coalesce(SalaryRecord.bonus, 0)),
+        )
         .filter(SalaryRecord.branch_id.in_(branch_ids))
-        .group_by(SalaryRecord.source_sheet)
+        .group_by(SalaryRecord.branch_id, SalaryRecord.source_sheet)
         .all()
     )
+
+
+def _salary_share_from_rows(rows, start: date, end: date) -> float | None:
     total = 0.0
     found = False
-    for sheet, pay in rows:
+    for _branch_id, sheet, pay in rows:
         parsed = parse_salary_month(sheet)
         if parsed is None:
             continue
@@ -86,6 +95,10 @@ def _salary_share(db: Session, branch_ids: list[str], start: date, end: date) ->
         found = True
         total += float(pay or 0) * overlap / days_in_month
     return total if found else None
+
+
+def _salary_share(db: Session, branch_ids: list[str], start: date, end: date) -> float | None:
+    return _salary_share_from_rows(_salary_rows(db, branch_ids), start, end)
 
 
 def _usage(db: Session, branch_ids: list[str], start: date, end: date) -> float | None:
@@ -150,7 +163,14 @@ class CostCoverage:
 
 
 def cost_coverage(
-    db: Session, branch_ids: list[str], names: dict[str, str], start: date, end: date, today: date | None = None
+    db: Session,
+    branch_ids: list[str],
+    names: dict[str, str],
+    start: date,
+    end: date,
+    today: date | None = None,
+    *,
+    salary_rows=None,
 ) -> CostCoverage:
     """What is missing from the operating cost of `branch_ids` between `start` and `end`.
 
@@ -161,14 +181,21 @@ def cost_coverage(
     if not branch_ids:
         return CostCoverage([], 0, 0)
 
-    have = {
-        (branch_id, parsed)
-        for branch_id, sheet in db.query(SalaryRecord.branch_id, SalaryRecord.source_sheet)
-        .filter(SalaryRecord.branch_id.in_(branch_ids))
-        .distinct()
-        .all()
-        if (parsed := parse_salary_month(sheet)) is not None
-    }
+    if salary_rows is None:
+        have = {
+            (branch_id, parsed)
+            for branch_id, sheet in db.query(SalaryRecord.branch_id, SalaryRecord.source_sheet)
+            .filter(SalaryRecord.branch_id.in_(branch_ids))
+            .distinct()
+            .all()
+            if (parsed := parse_salary_month(sheet)) is not None
+        }
+    else:
+        have = {
+            (branch_id, parsed)
+            for branch_id, sheet, _pay in salary_rows
+            if (parsed := parse_salary_month(sheet)) is not None
+        }
     salary_missing: list[str] = []
     for year, month in _months_between(start, end):
         lacking = [names.get(b, b) for b in branch_ids if (b, (year, month)) not in have]
@@ -204,9 +231,18 @@ def cost_coverage(
 def _side(
     db: Session, branch_ids: list[str], names: dict[str, str], start: date, end: date,
     revenue: float, cogs: float, transactions: float,
+    salary_rows=None,
 ) -> dict:
-    running = operating_cost(db, branch_ids, start, end)
-    coverage = cost_coverage(db, branch_ids, names, start, end)
+    if not branch_ids:
+        running = OperatingCost(None, None)
+        coverage = CostCoverage([], 0, 0)
+    else:
+        rows = _salary_rows(db, branch_ids) if salary_rows is None else salary_rows
+        running = OperatingCost(
+            salary=_salary_share_from_rows(rows, start, end),
+            usage=_usage(db, branch_ids, start, end),
+        )
+        coverage = cost_coverage(db, branch_ids, names, start, end, salary_rows=rows)
     gross = revenue - cogs
     cost = running.total if running.total is not None else None
     net = gross - (cost or 0.0) if coverage.complete else None
@@ -225,8 +261,13 @@ def profit_breakdown(
     then salary and daily usage and the net profit. The net profit (and what hangs on it) is None
     unless the operating cost is complete, with the reasons; its change against last year is given
     only when both years are complete and last year's was positive."""
-    now = _side(db, branch_ids, names, start, end, revenue, cogs, transactions)
-    before = _side(db, branch_ids, names, previous_start, previous_end, previous_revenue, previous_cogs, previous_transactions)
+    shared_salary_rows = _salary_rows(db, branch_ids) if branch_ids else []
+    now = _side(db, branch_ids, names, start, end, revenue, cogs, transactions, salary_rows=shared_salary_rows)
+    before = _side(
+        db, branch_ids, names, previous_start, previous_end,
+        previous_revenue, previous_cogs, previous_transactions,
+        salary_rows=shared_salary_rows,
+    )
     coverage: CostCoverage = now["coverage"]
     running: OperatingCost = now["running"]
     net = now["net"]

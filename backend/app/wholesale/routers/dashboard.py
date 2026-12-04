@@ -22,7 +22,14 @@ from app.wholesale.schemas.dashboard import (
 from app.services import response_cache
 from app.wholesale.services import dashboard as dashboard_tabs
 from app.wholesale.services import health as health_score
-from app.wholesale.services.response_cache import wholesale_data_version
+from app.wholesale.services.response_cache import (
+    wholesale_cost_dashboard_version,
+    wholesale_cost_version,
+    wholesale_data_version,
+    wholesale_inventory_version,
+    wholesale_revenue_dashboard_version,
+    wholesale_revenue_version,
+)
 from app.wholesale.routers.common import require_wholesale, resolve_window
 
 router = APIRouter(prefix="/api/wholesale/dashboard", tags=["wholesale"])
@@ -34,12 +41,12 @@ DateToQuery = Annotated[date | None, Query()]
 MonthQuery = Annotated[str | None, Query(description="Which calendar month period=monthly means, as YYYY-MM")]
 
 
-def _cache_key(name: str, branch_id: str | None, db: Session, window) -> tuple:
+def _cache_key(name: str, branch_id: str | None, window, version: str) -> tuple:
     # window.start/window.end are already resolved concrete dates (see _resolve_window
     # above), so unlike the retail dashboard's cache key there is no separate need for
     # date.today() to invalidate a "today"/"30d" preset after midnight — a calendar
     # rollover already changes window.start/window.end before this key is built.
-    return (name, branch_id, window.period, window.start, window.end, wholesale_data_version(db, branch_id))
+    return (name, branch_id, window.period, window.start, window.end, version)
 
 
 @router.get("/health", response_model=WholesaleHealth)
@@ -56,7 +63,7 @@ def get_wholesale_health(
     window = resolve_window(period, date_from, date_to, month)
     # The owner's weights are part of the key, so saving new ones shows at once.
     return response_cache.cached(
-        (*_cache_key("wholesale_health", user.branch_id, db, window), repr(health_score.saved_weights(db))),
+        (*_cache_key("wholesale_health", user.branch_id, window, wholesale_data_version(db, user.branch_id)), repr(health_score.saved_weights(db))),
         lambda: health_score.build_health(db, user.branch_id, window),
     )
 
@@ -97,7 +104,7 @@ def get_open_revenue_dashboard(
     the age bands move with it."""
     require_wholesale(user)
     return response_cache.cached(
-        ("wholesale_dashboard_revenue_open", user.branch_id, date.today(), wholesale_data_version(db, user.branch_id)),
+        ("wholesale_dashboard_revenue_open", user.branch_id, date.today(), wholesale_revenue_dashboard_version(db, user.branch_id)),
         lambda: dashboard_tabs.open_revenue_dashboard(db, user.branch_id),
     )
 
@@ -114,7 +121,7 @@ def get_revenue_dashboard(
     require_wholesale(user)
     window = resolve_window(period, date_from, date_to, month)
     return response_cache.cached(
-        _cache_key("wholesale_dashboard_revenue", user.branch_id, db, window),
+        _cache_key("wholesale_dashboard_revenue", user.branch_id, window, wholesale_revenue_dashboard_version(db, user.branch_id)),
         lambda: dashboard_tabs.revenue_dashboard(db, user.branch_id, window),
     )
 
@@ -128,7 +135,7 @@ def get_open_inventory_dashboard(
     key because how long a product has been idle moves with it."""
     require_wholesale(user)
     return response_cache.cached(
-        ("wholesale_dashboard_inventory_open", user.branch_id, date.today(), wholesale_data_version(db, user.branch_id)),
+        ("wholesale_dashboard_inventory_open", user.branch_id, date.today(), wholesale_inventory_version(db, user.branch_id)),
         lambda: dashboard_tabs.open_inventory_dashboard(db, user.branch_id),
     )
 
@@ -145,7 +152,7 @@ def get_inventory_dashboard(
     require_wholesale(user)
     window = resolve_window(period, date_from, date_to, month)
     return response_cache.cached(
-        _cache_key("wholesale_dashboard_inventory", user.branch_id, db, window),
+        _cache_key("wholesale_dashboard_inventory", user.branch_id, window, wholesale_inventory_version(db, user.branch_id)),
         lambda: dashboard_tabs.inventory_dashboard(db, user.branch_id, window),
     )
 
@@ -158,7 +165,7 @@ def get_open_customer_dashboard(
     """Customers with no period: who is waiting for goods, how often customers buy, who has gone quiet."""
     require_wholesale(user)
     return response_cache.cached(
-        ("wholesale_dashboard_customer_open", user.branch_id, date.today(), wholesale_data_version(db, user.branch_id)),
+        ("wholesale_dashboard_customer_open", user.branch_id, date.today(), wholesale_revenue_version(db, user.branch_id)),
         lambda: dashboard_tabs.open_customer_dashboard(db, user.branch_id),
     )
 
@@ -175,7 +182,7 @@ def get_customer_dashboard(
     require_wholesale(user)
     window = resolve_window(period, date_from, date_to, month)
     return response_cache.cached(
-        _cache_key("wholesale_dashboard_customer", user.branch_id, db, window),
+        _cache_key("wholesale_dashboard_customer", user.branch_id, window, wholesale_revenue_version(db, user.branch_id)),
         lambda: dashboard_tabs.customer_dashboard(db, user.branch_id, window),
     )
 
@@ -188,7 +195,7 @@ def get_open_cost_dashboard(
     """Cost with no period: every supplier voucher still open, now."""
     require_wholesale(user)
     return response_cache.cached(
-        ("wholesale_dashboard_cost_open", user.branch_id, date.today(), wholesale_data_version(db, user.branch_id)),
+        ("wholesale_dashboard_cost_open", user.branch_id, date.today(), wholesale_cost_version(db, user.branch_id)),
         lambda: dashboard_tabs.open_cost_dashboard(db, user.branch_id),
     )
 
@@ -205,6 +212,6 @@ def get_cost_dashboard(
     require_wholesale(user)
     window = resolve_window(period, date_from, date_to, month)
     return response_cache.cached(
-        _cache_key("wholesale_dashboard_cost", user.branch_id, db, window),
+        _cache_key("wholesale_dashboard_cost", user.branch_id, window, wholesale_cost_dashboard_version(db, user.branch_id)),
         lambda: dashboard_tabs.cost_dashboard(db, user.branch_id, window),
     )

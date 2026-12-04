@@ -83,7 +83,7 @@ DIMENSIONS: tuple[Dimension, ...] = (
         "orders",
         "Orders",
         35.0,
-        "Can we send customer orders?",
+        "Can we deliver customer orders?",
         (
             SubMetric(
                 "ready_to_send_pct",
@@ -163,7 +163,7 @@ DIMENSIONS: tuple[Dimension, ...] = (
                 "pct",
                 40.0,
                 _POSITIVE_SHARE_BANDS,
-                "The share of delivered revenue with both product and transportation cost recorded.",
+                "The share of delivered revenue with both product and transport cost recorded.",
             ),
             SubMetric(
                 "net_margin_pct",
@@ -171,7 +171,7 @@ DIMENSIONS: tuple[Dimension, ...] = (
                 "pct",
                 60.0,
                 _NET_MARGIN_BANDS,
-                "Net margin from delivered revenue after product and transportation cost.",
+                "Net margin from delivered revenue after product and transport cost.",
             ),
         ),
     ),
@@ -279,7 +279,7 @@ def weights_payload(saved: object) -> dict:
 
 
 def _ks(amount: float) -> str:
-    return f"Ks {amount:,.0f}"
+    return f"{amount:,.0f} MMK"
 
 
 def _share(part: float, whole: float) -> float | None:
@@ -288,11 +288,43 @@ def _share(part: float, whole: float) -> float | None:
 
 def measure(db: Session, branch_id: str | None, window) -> tuple[dict[str, float | None], dict[str, str | None]]:
     """The raw value behind each sub-metric key, and the figures it was worked out from."""
-    open_revenue = tabs.open_revenue_dashboard(db, branch_id)
-    open_cost = tabs.open_cost_dashboard(db, branch_id)
-    open_customers = tabs.open_customer_dashboard(db, branch_id)
-    inventory = tabs.open_inventory_dashboard(db, branch_id)
-    profit = tabs.gross_profit_payload(db, branch_id, window)
+    from app.wholesale.services.snapshot_loader import WholesaleSnapshot
+
+    snapshot = WholesaleSnapshot(db, branch_id)
+    code_map = snapshot.code_map
+    all_orders = snapshot.active_orders
+    all_vouchers = snapshot.all_vouchers
+    delivered = snapshot.delivered_by_order
+    open_order_rows = tabs.open_orders(
+        db, branch_id, orders=all_orders, delivered=delivered, code_map=code_map
+    )
+    open_revenue = tabs.open_revenue_dashboard(
+        db, branch_id, open_order_rows=open_order_rows, vouchers=all_vouchers
+    )
+    open_cost = tabs.open_cost_dashboard(db, branch_id, vouchers=all_vouchers)
+    open_customers = tabs.open_customer_dashboard(
+        db,
+        branch_id,
+        all_orders=all_orders,
+        open_order_rows=open_order_rows,
+        delivered=delivered,
+        code_map=code_map,
+    )
+    inventory = tabs.open_inventory_dashboard(
+        db,
+        branch_id,
+        records=snapshot.records,
+        code_map=code_map,
+        vouchers=all_vouchers,
+    )
+    profit = tabs.gross_profit_payload(
+        db,
+        branch_id,
+        window,
+        code_map=code_map,
+        vouchers=all_vouchers,
+        transportation=snapshot.transportation,
+    )
 
     values: dict[str, float | None] = {}
     calc: dict[str, str | None] = {}

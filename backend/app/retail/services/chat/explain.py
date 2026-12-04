@@ -191,7 +191,7 @@ class ExplainResult:
 TAB_HINTS: dict[str, str] = {
     "review": "no lookup needed: the row and its Note say what was cleaned or flagged; search_knowledge only for how import cleaning works",
     "batch": "get_import_status for the branch's newest files; the page itself shows this one import's summary",
-    "newSale": "get_wholesale_inventory (what is on the shelf and what is still coming); get_wholesale_price_suggestion for the selling price popup (what the suggested price is made of); the form's own text says what a field is",
+    "newSale": "get_wholesale_inventory (what is on the shelf and what is still coming); the form's own text says what a field is",
     "newPurchase": "the form's own text says what a field is, and the Supplier discount takes its amount or percentage off the voucher total; get_wholesale_suppliers_owed only if asked about money owed",
     "whatToBuy": "get_wholesale_next_steps (products customers are waiting for that nothing covers)",
 }

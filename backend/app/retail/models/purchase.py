@@ -19,6 +19,7 @@ class Purchase(Base):
         # Mirrors Sale's index — serves GET /api/purchases' branch + date-range filter
         # and the reconciliation check's branch + date-range scan.
         Index("ix_purchases_branch_id_purchase_date", "branch_id", "purchase_date"),
+        Index("ix_purchases_purchase_date", "purchase_date"),
         Index("ix_purchases_import_batch_id", "import_batch_id"),
     )
 
@@ -38,7 +39,10 @@ class Purchase(Base):
 
 class PurchaseLine(Base):
     __tablename__ = "purchase_lines"
-    __table_args__ = (Index("ix_purchase_lines_purchase_id", "purchase_id"),)
+    __table_args__ = (
+        Index("ix_purchase_lines_purchase_id", "purchase_id"),
+        Index("ix_purchase_lines_product_id", "product_id"),
+    )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
     purchase_id: Mapped[str] = mapped_column(ForeignKey("purchases.id"), nullable=False)

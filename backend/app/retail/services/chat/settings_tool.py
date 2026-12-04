@@ -87,11 +87,6 @@ SETTING_WORDS: dict[str, tuple[str, str, str]] = {
         "Today's exchange rates",
         "Ks per 1 unit of a foreign currency; only prefills a new line, a saved line keeps its own rate",
     ),
-    "wholesale_profit": (
-        "Wholesale",
-        "Selling price profit",
-        "the profit added to a product's cost when the order form suggests a selling price: a share of the selling price or Ks on every set",
-    ),
     "purchasing_buffer_months": (
         "Reorder list",
         "Target stock buffer in months",
@@ -139,7 +134,7 @@ def read_settings(db: Session, user: User, topic: str = "") -> tuple[str, bool]:
     sections: dict[str, list[str]] = {name: [] for name in SECTIONS}
 
     for key, (section, label, meaning) in SETTING_WORDS.items():
-        if key in ("branch_health_weights", "today_exchange_rates", "purchasing_buffer_months", "wholesale_profit"):
+        if key in ("branch_health_weights", "today_exchange_rates", "purchasing_buffer_months"):
             continue
         value, changed = _saved(db, key)
         sections[section].append(
@@ -180,16 +175,6 @@ def read_settings(db: Session, user: User, topic: str = "") -> tuple[str, bool]:
         )
         sections["Wholesale"].append(
             f"- Today's exchange rates: {rate_text} - {SETTING_WORDS['today_exchange_rates'][2]}"
-        )
-        profit, profit_changed = _saved(db, "wholesale_profit")
-        profit_text = (
-            f"{float(profit['value']):g}% of the selling price"
-            if profit["kind"] == "percent"
-            else f"Ks {float(profit['value']):,.0f} on every set"
-        )
-        sections["Wholesale"].append(
-            f"- Selling price profit: {profit_text} ({'changed by the owner' if profit_changed else 'default'}) "
-            f"- {SETTING_WORDS['wholesale_profit'][2]}"
         )
         # Imported here: wholesale is a separate package, needed only for these accounts.
         from app.wholesale.services.health import saved_weights

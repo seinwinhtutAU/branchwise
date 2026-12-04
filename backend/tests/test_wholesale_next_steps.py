@@ -128,8 +128,8 @@ def test_the_tool_reads_the_real_world_and_points_at_my_day(authed_client: TestC
     text = tools["get_wholesale_next_steps"].invoke({})
 
     assert "## Deliver" in text and "Daw May" in text  # part of her order is set aside and ready
-    assert "## Collect from customers" in text and "Ks 56,000" in text  # 66,000 less 10,000 paid
-    assert "## Pay suppliers" in text and "Ks 40,000" in text  # 45,000 less 5,000 paid
+    assert "## Collect from customers" in text and "Ks 566,000" in text  # 576,000 less 10,000 paid
+    assert "## Pay suppliers" in text and "Ks 391,000" in text  # 396,000 less 5,000 paid
     assert "Today" in text
     assert (sources[0].route, sources[0].branch) == ("today", "Wholesale")
 

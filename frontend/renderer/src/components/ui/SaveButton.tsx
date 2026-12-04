@@ -58,7 +58,7 @@ export function SaveButton({
         size={size}
         variant="success"
         className={cn(
-          "gap-1.5 font-semibold bg-emerald-600 hover:bg-emerald-600 text-white transition-all shadow-sm",
+          "gap-1.5 font-semibold bg-success hover:bg-success text-white transition-all shadow-sm",
           size === "sm" ? "text-xs" : "text-sm",
           className,
         )}
@@ -109,8 +109,8 @@ export function SaveButton({
     >
       {dirty ? (
         <span className="relative flex h-2 w-2 mr-0.5">
-          <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-amber-400 opacity-75"></span>
-          <span className="relative inline-flex rounded-full h-2 w-2 bg-amber-400"></span>
+          <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-warning opacity-75"></span>
+          <span className="relative inline-flex rounded-full h-2 w-2 bg-warning"></span>
         </span>
       ) : (
         <CheckIcon className="h-3.5 w-3.5 opacity-60" />

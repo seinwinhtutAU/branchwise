@@ -1,6 +1,8 @@
+import importlib
+import os
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event, text
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -9,6 +11,7 @@ from app.db.base import Base
 from app.db.session import get_db
 from app.main import app
 from app.services import response_cache
+from tests.pg_test_schema import drop_pg_test_schema, prepare_pg_test_schema
 
 # Force-import all models so their tables register on Base.metadata before create_all.
 from app.models import *  # noqa: F401,F403
@@ -16,20 +19,41 @@ from app.models import *  # noqa: F401,F403
 
 @pytest.fixture(autouse=True)
 def _clear_response_cache():
-    """response_cache is a module-level dict, so it outlives any one test's db_session —
-    without this, a cache key that happened to collide across tests (or a test that
-    checks a request is served from cache) could see another test's entry instead of a
-    clean one."""
+    """response_cache and _PG_ARRAY_COL_CACHE are module-level dicts that outlive any
+    one test's db_session — clear both before and after every test."""
+    grocery_router_mod = importlib.import_module("app.grocery.router")
+
     response_cache.clear()
+    grocery_router_mod._PG_ARRAY_COL_CACHE.clear()
     yield
     response_cache.clear()
+    grocery_router_mod._PG_ARRAY_COL_CACHE.clear()
 
 
 @pytest.fixture
 def db_session():
+    test_db_url = os.getenv("TEST_DATABASE_URL", "").strip()
+    if test_db_url.startswith("postgresql"):
+        engine = create_engine(test_db_url)
+        prepare_pg_test_schema(engine)
+        TestingSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+        session = TestingSessionLocal()
+        try:
+            yield session
+        finally:
+            session.close()
+            drop_pg_test_schema(engine)
+            engine.dispose()
+        return
+
     engine = create_engine(
         "sqlite:///:memory:", connect_args={"check_same_thread": False}, poolclass=StaticPool
     )
+
+    @event.listens_for(engine, "connect")
+    def do_connect(dbapi_connection, connection_record):
+        dbapi_connection.execute("ATTACH DATABASE ':memory:' AS grocery")
+
     Base.metadata.create_all(engine)
     TestingSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
     session = TestingSessionLocal()

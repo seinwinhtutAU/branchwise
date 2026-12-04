@@ -73,7 +73,7 @@ export function DirectoryHeader({
       {context && (
         <div className="flex items-center justify-between gap-2 rounded-lg border border-brand/20 bg-brand-subtle/50 px-2.5 py-1.5 text-xs">
           <span className="min-w-0 truncate font-medium text-brand">
-            Dashboard filter · {context.label}
+            Filtered · {context.label}
           </span>
           <button
             type="button"

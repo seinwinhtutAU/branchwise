@@ -17,6 +17,7 @@ describe("keptGroupFor", () => {
       "businessAlerts",
       "purchasing",
       "warnings",
+      "today",
       "customers",
       "suppliers",
       "products",
@@ -31,7 +32,6 @@ describe("keptGroupFor", () => {
       "settings",
       "knowledge",
       "userManagement",
-      "today",
       "nope",
     ]) {
       expect(keptGroupFor(section), section).toBeNull();

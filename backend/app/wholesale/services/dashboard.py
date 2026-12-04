@@ -11,11 +11,13 @@ and transportation cost attributed to the same delivered goods.
 """
 
 from collections import defaultdict
+from collections.abc import Iterable
+from dataclasses import dataclass
 from datetime import date, timedelta
 from statistics import median
 
 from sqlalchemy import func
-from sqlalchemy.orm import Session, selectinload
+from sqlalchemy.orm import Session, aliased, selectinload
 
 from app.retail.services.reporting import each_day, kpi_value
 from app.wholesale.models.entities import (
@@ -32,8 +34,13 @@ from app.wholesale.models.entities import (
     WholesaleUnit,
 )
 from app.wholesale.models.master_data import WholesaleCustomer
-from app.wholesale.services.inventory import delivered_pairs_by_order
-from app.wholesale.services.money import voucher_price_factor, voucher_totals
+from app.wholesale.services.colors import color_qty_pairs_by_color
+from app.wholesale.services.inventory import (
+    allocated_color_pairs_for_stock_code,
+    delivered_pairs_by_order,
+)
+from app.wholesale.services.master_data import stock_code_identity_map, stored_inventory_group
+from app.wholesale.services.money import customer_payment_branch_filter, is_supplier_payment, transportation_by_voucher, voucher_price_factor, voucher_totals
 from app.wholesale.services.orders import order_status
 from app.wholesale.services.stock_records import stock_records
 from app.wholesale.services.stock_transfers import pending_move_pairs_by_voucher
@@ -83,64 +90,99 @@ def _all_orders(db: Session, branch_id: str | None) -> list[CustomerOrder]:
 
 
 def _delivery_rows(
-    db: Session, branch_id: str | None, start: date, end: date
+    db: Session,
+    branch_id: str | None,
+    start: date,
+    end: date,
+    *,
+    code_map: dict[str, str] | None = None,
 ) -> list[dict]:
+    source_line = aliased(SupplierVoucherLine)
+    source_voucher = aliased(SupplierVoucher)
     query = (
-        db.query(WholesaleStockMovement, CustomerOrder)
-        .join(CustomerOrder, WholesaleStockMovement.order_id == CustomerOrder.id)
+        db.query(WholesaleStockMovement, CustomerOrder, SupplierVoucherLine, SupplierVoucher, source_voucher)
+        .outerjoin(CustomerOrder, WholesaleStockMovement.order_id == CustomerOrder.id)
+        .outerjoin(SupplierVoucherLine, WholesaleStockMovement.voucher_line_id == SupplierVoucherLine.id)
+        .outerjoin(SupplierVoucher, SupplierVoucherLine.voucher_id == SupplierVoucher.id)
+        .outerjoin(source_line, WholesaleStockMovement.source_voucher_line_id == source_line.id)
+        .outerjoin(source_voucher, source_line.voucher_id == source_voucher.id)
         .filter(
             WholesaleStockMovement.delivered_on >= start,
             WholesaleStockMovement.delivered_on <= end,
-            CustomerOrder.cancelled.is_(False),
+            (CustomerOrder.id.is_(None)) | (CustomerOrder.cancelled.is_(False)),
         )
     )
     query = _branch(query, WholesaleStockMovement, branch_id)
     pairs = query.all()
-    order_ids = {order.id for _, order in pairs}
+    order_ids = {order.id for _, order, _, _, _ in pairs if order is not None}
     lines: dict[tuple[str, str], CustomerOrderLine] = {}
+    if pairs and code_map is None:
+        code_map = stock_code_identity_map(db)
+    code_map = code_map or {}
+    code_for = lambda raw: code_map.get(raw.strip().casefold(), raw.strip().upper())
     if order_ids:
         line_query = db.query(CustomerOrderLine).filter(
             CustomerOrderLine.order_id.in_(order_ids)
         )
         for line in line_query.all():
+            c_code = code_for(line.stock_code).casefold()
+            lines[(line.order_id, c_code)] = line
             lines[(line.order_id, line.stock_code.strip().lower())] = line
-    return [
-        {
-            "movement": movement,
-            "order": order,
-            "line": lines.get((order.id, movement.stock_code.strip().lower())),
-        }
-        for movement, order in pairs
-    ]
+    result: list[dict] = []
+    for movement, order, voucher_line, voucher, source in pairs:
+        resolved_line = (
+            lines.get((order.id, code_for(movement.stock_code).casefold()))
+            or lines.get((order.id, movement.stock_code.strip().lower()))
+            if order is not None
+            else voucher_line
+        )
+        result.append(
+            {
+                "movement": movement,
+                "order": order,
+                "voucher": voucher,
+                "source_voucher": source,
+                "line": resolved_line,
+            }
+        )
+    return result
 
 
 def _payments(
     db: Session, branch_id: str | None, start: date, end: date
 ) -> list[WholesalePayment]:
-    """Money customers paid against orders in the window (cancelled orders excluded)."""
+    """Money customers paid against orders or voucher customer sales in the window."""
     query = (
         db.query(WholesalePayment)
-        .join(CustomerOrder, WholesalePayment.order_id == CustomerOrder.id)
+        .outerjoin(CustomerOrder, WholesalePayment.order_id == CustomerOrder.id)
         .filter(
             WholesalePayment.paid_on >= start,
             WholesalePayment.paid_on <= end,
-            WholesalePayment.order_id.isnot(None),
-            CustomerOrder.cancelled.is_(False),
+            (
+                (WholesalePayment.order_id.isnot(None) & CustomerOrder.cancelled.is_(False))
+                | (WholesalePayment.order_id.is_(None) & (WholesalePayment.direction == "customer"))
+            ),
         )
     )
-    return _branch(query, WholesalePayment, branch_id).all()
+    if branch_id is not None:
+        query = query.filter(customer_payment_branch_filter(db, branch_id))
+    return query.all()
+
+
+def _line_selling_price_mmk(line) -> float:
+    return float(getattr(line, "selling_price", 0) or 0)
 
 
 def _delivered_amount(row: dict) -> tuple[int, float]:
     movement = row["movement"]
-    line = row["line"]
     qty = max(0, int(movement.quantity_pairs))
-    amount = (
-        priced_amount(qty, line.unit, float(line.selling_price))
-        if line is not None
-        else 0.0
-    )
-    return qty, amount
+    line = row["line"]
+    if line is not None and (
+        movement.order_id is not None or float(movement.selling_price or 0) <= 0
+    ):
+        # Legacy order delivery rows and updated voucher lines use the line's selling price.
+        return qty, priced_amount(qty, line.unit, _line_selling_price_mmk(line), line.unit_conversions)
+    return qty, priced_amount(qty, movement.unit, float(movement.selling_price or 0), movement.unit_conversions)
 
 
 def _ordered_value(orders: list[CustomerOrder]) -> float:
@@ -160,32 +202,47 @@ _PriceEntry = tuple[date, int, float, WholesaleUnit, str]
 
 
 def _price_history(
-    db: Session, branch_id: str | None, through: date
+    db: Session,
+    branch_id: str | None,
+    through: date,
+    *,
+    code_map: dict[str, str] | None = None,
+    vouchers: list[SupplierVoucher] | None = None,
 ) -> dict[str, list[_PriceEntry]]:
     """Every supplier-voucher line up to a date, by stock code: (date, pairs, buying price,
     the unit that price is quoted in, the factory)."""
-    query = (
-        db.query(SupplierVoucherLine, SupplierVoucher)
-        .join(SupplierVoucher, SupplierVoucherLine.voucher_id == SupplierVoucher.id)
-        .filter(SupplierVoucher.voucher_date <= through)
-    )
-    query = _branch(query, SupplierVoucher, branch_id)
+    if vouchers is None:
+        query = (
+            db.query(SupplierVoucher)
+            .options(selectinload(SupplierVoucher.lines))
+            .filter(SupplierVoucher.voucher_date <= through)
+        )
+        vouchers = _branch(query, SupplierVoucher, branch_id).all()
+    else:
+        vouchers = [v for v in vouchers if v.voucher_date <= through]
     history: dict[str, list[_PriceEntry]] = defaultdict(list)
-    factors: dict[str, float] = {}
-    for line, voucher in query.all():
+    if not vouchers:
+        return history
+    if code_map is None:
+        code_map = stock_code_identity_map(db)
+    code_for = lambda raw: code_map.get(raw.strip().casefold(), raw.strip().upper())
+    for voucher in vouchers:
         # The supplier's discount is shared out over the lines, so a product's cost is what was
         # really paid for it.
-        if voucher.id not in factors:
-            factors[voucher.id] = voucher_price_factor(voucher)
-        history[line.stock_code.strip().lower()].append(
-            (
+        factor = voucher_price_factor(voucher)
+        supplier_name = voucher.supplier_name.strip()
+        for line in voucher.lines:
+            entry = (
                 voucher.voucher_date,
                 max(0, int(line.quantity_pairs)),
-                float(line.buying_price) * factors[voucher.id],
+                float(line.buying_price) * factor,
                 line.unit,
-                voucher.supplier_name.strip(),
+                supplier_name,
             )
-        )
+            canonical = code_for(line.stock_code).casefold()
+            history[canonical].append(entry)
+            if line.stock_code.strip().lower() != canonical:
+                history[line.stock_code.strip().lower()].append(entry)
     return history
 
 
@@ -231,23 +288,59 @@ def _factory(history: dict[str, list[_PriceEntry]], code: str, on: date) -> str:
 
 
 def _latest_selling_prices(
-    db: Session, branch_id: str | None
+    db: Session,
+    branch_id: str | None,
+    *,
+    orders: list[CustomerOrder] | None = None,
+    vouchers: list[SupplierVoucher] | None = None,
+    code_map: dict[str, str] | None = None,
 ) -> dict[str, tuple[WholesaleUnit, float]]:
     """The price each product was last quoted to a customer, by stock code, with the unit
     it was quoted in — what a pair still on the shelf is expected to sell for."""
-    query = (
-        db.query(CustomerOrderLine, CustomerOrder)
-        .join(CustomerOrder, CustomerOrderLine.order_id == CustomerOrder.id)
-        .filter(CustomerOrder.cancelled.is_(False))
-    )
-    query = _branch(query, CustomerOrder, branch_id)
+    if code_map is None:
+        code_map = stock_code_identity_map(db)
     latest: dict[str, tuple[date, WholesaleUnit, float]] = {}
-    for line, order in query.all():
-        code = line.stock_code.strip().lower()
+    if orders is not None:
+        order_lines = [
+            (line, order)
+            for order in orders
+            if not order.cancelled
+            for line in order.lines
+        ]
+    else:
+        query = (
+            db.query(CustomerOrderLine, CustomerOrder)
+            .join(CustomerOrder, CustomerOrderLine.order_id == CustomerOrder.id)
+            .filter(CustomerOrder.cancelled.is_(False))
+        )
+        order_lines = _branch(query, CustomerOrder, branch_id).all()
+    for line, order in order_lines:
+        raw_code = line.stock_code.strip().casefold()
+        code = code_map.get(raw_code, raw_code).casefold()
         if float(line.selling_price) <= 0:
             continue
         if code not in latest or order.order_date >= latest[code][0]:
             latest[code] = (order.order_date, line.unit, float(line.selling_price))
+    if vouchers is not None:
+        voucher_lines = [
+            (line, voucher)
+            for voucher in vouchers
+            for line in voucher.lines
+        ]
+    else:
+        v_query = (
+            db.query(SupplierVoucherLine, SupplierVoucher)
+            .join(SupplierVoucher, SupplierVoucherLine.voucher_id == SupplierVoucher.id)
+        )
+        voucher_lines = _branch(v_query, SupplierVoucher, branch_id).all()
+    for line, voucher in voucher_lines:
+        raw_code = line.stock_code.strip().casefold()
+        code = code_map.get(raw_code, raw_code).casefold()
+        sell_mmk = _line_selling_price_mmk(line)
+        if sell_mmk <= 0:
+            continue
+        if code not in latest or voucher.voucher_date >= latest[code][0]:
+            latest[code] = (voucher.voucher_date, line.unit, sell_mmk)
     return {code: (unit, price) for code, (_, unit, price) in latest.items()}
 
 
@@ -274,6 +367,109 @@ def _order_state(order: CustomerOrder, delivered_pairs: int) -> tuple[int, str]:
         lost,
     )
     return max(0, wanted - delivered_pairs - lost), status
+
+
+def _voucher_customer_ledger(
+    db: Session,
+    branch_id: str | None,
+    as_of: date,
+    *,
+    vouchers: list[SupplierVoucher] | None = None,
+) -> dict[str, dict]:
+    """Customer balances from voucher sales and Extra Sales, with standalone receipts."""
+    # Also include voucher-based customer sales & all customer payments (direction='customer')
+    if vouchers is None:
+        v_query = (
+            db.query(SupplierVoucher)
+            .options(selectinload(SupplierVoucher.lines), selectinload(SupplierVoucher.payments))
+            .filter(SupplierVoucher.voucher_date <= as_of)
+        )
+        voucher_rows = _branch(v_query, SupplierVoucher, branch_id).all()
+    else:
+        voucher_rows = [v for v in vouchers if v.voucher_date <= as_of]
+    gross_by_customer: dict[str, float] = defaultdict(float)
+    paid_by_customer_all: dict[str, float] = defaultdict(float)
+    order_count_by_customer: dict[str, int] = defaultdict(int)
+    display_names: dict[str, str] = {}
+    first_by_customer: dict[str, date] = {}
+    for voucher in voucher_rows:
+        customers_in_voucher: dict[str, float] = defaultdict(float)
+        for line in voucher.lines:
+            cname = (line.customer_name or "").strip()
+            if not cname:
+                continue
+            norm = _normal_customer(cname)
+            display_names.setdefault(norm, cname)
+            first_by_customer[norm] = min(first_by_customer.get(norm, voucher.voucher_date), voucher.voucher_date)
+            amt = priced_amount(
+                line.quantity_pairs, line.unit, _line_selling_price_mmk(line)
+            )
+            customers_in_voucher[norm] += amt
+            gross_by_customer[norm] += amt
+        for norm in customers_in_voucher:
+            order_count_by_customer[norm] += 1
+        for payment in voucher.payments:
+            if payment.direction != "customer" or payment.paid_on > as_of:
+                continue
+            p_name = (
+                getattr(payment, "customer_name", "")
+                or getattr(payment, "counterparty_name", "")
+                or ""
+            ).strip()
+            if p_name:
+                paid_by_customer_all[_normal_customer(p_name)] += float(payment.amount)
+            elif len(customers_in_voucher) == 1:
+                only_key = next(iter(customers_in_voucher))
+                paid_by_customer_all[only_key] += float(payment.amount)
+
+    # Extra spot sales directly from Company Stock (voucher_line_id IS NULL) add receivable once
+    spot_q = db.query(WholesaleStockMovement).filter(
+        WholesaleStockMovement.stock_source_type == "unassigned_spot",
+        WholesaleStockMovement.voucher_line_id.is_(None),
+        WholesaleStockMovement.delivered_on <= as_of,
+    )
+    spot_q = _branch(spot_q, WholesaleStockMovement, branch_id)
+    for m in spot_q.all():
+        cname = (m.customer_name or "").strip()
+        if not cname:
+            continue
+        norm = _normal_customer(cname)
+        display_names.setdefault(norm, cname)
+        first_by_customer[norm] = min(first_by_customer.get(norm, m.delivered_on), m.delivered_on)
+        m_unit = m.unit if isinstance(m.unit, WholesaleUnit) else WholesaleUnit(m.unit or "set")
+        gross_by_customer[norm] += priced_amount(
+            m.quantity_pairs, m_unit, float(getattr(m, "selling_price", 0) or 0)
+        )
+
+    # Standalone running-ledger customer payments (voucher_id IS NULL, order_id IS NULL)
+    standalone_q = db.query(WholesalePayment).filter(
+        WholesalePayment.direction == "customer",
+        WholesalePayment.voucher_id.is_(None),
+        WholesalePayment.order_id.is_(None),
+        WholesalePayment.paid_on <= as_of,
+    )
+    if branch_id is not None:
+        standalone_q = standalone_q.filter(customer_payment_branch_filter(db, branch_id))
+    for payment in standalone_q.all():
+        p_name = (
+            getattr(payment, "customer_name", "")
+            or getattr(payment, "counterparty_name", "")
+            or ""
+        ).strip()
+        if p_name:
+            paid_by_customer_all[_normal_customer(p_name)] += float(payment.amount)
+
+    return {
+        norm: {
+            "customer_name": display_names[norm],
+            "gross": gross,
+            "paid": paid_by_customer_all.get(norm, 0.0),
+            "balance_due": gross - paid_by_customer_all.get(norm, 0.0),
+            "order_count": order_count_by_customer[norm],
+            "first_date": first_by_customer[norm],
+        }
+        for norm, gross in gross_by_customer.items()
+    }
 
 
 def _customer_receivables_summary(
@@ -312,6 +508,21 @@ def _customer_receivables_summary(
                 }
             by_customer[norm]["balance_due"] += due
             by_customer[norm]["order_count"] += 1
+
+    for norm, entry in _voucher_customer_ledger(db, branch_id, as_of).items():
+        if round(entry["balance_due"]) <= 0:
+            continue
+        total += entry["balance_due"]
+        if norm not in by_customer:
+            by_customer[norm] = {
+                "customer_name": entry["customer_name"],
+                "balance_due": entry["balance_due"],
+                "order_count": entry["order_count"],
+            }
+        else:
+            by_customer[norm]["balance_due"] += entry["balance_due"]
+            by_customer[norm]["order_count"] += entry["order_count"]
+
     top_debtors = sorted(
         by_customer.values(), key=lambda x: x["balance_due"], reverse=True
     )
@@ -321,16 +532,27 @@ def _customer_receivables_summary(
 # --- Revenue ---------------------------------------------------------------------------
 
 
-def _stock_values(db: Session, branch_id: str | None) -> tuple[float, float]:
+def _stock_values(
+    db: Session,
+    branch_id: str | None,
+    *,
+    records: list[dict] | None = None,
+    history: dict[str, list[_PriceEntry]] | None = None,
+    code_map: dict[str, str] | None = None,
+    orders: list[CustomerOrder] | None = None,
+    vouchers: list[SupplierVoucher] | None = None,
+) -> tuple[float, float]:
     """`(potential sales value, cost value)` of the pairs on hand now.
 
     Potential sales value is each product's on-hand pairs at the price it was last quoted to
     a customer; cost value is the same pairs at the estimated buying price. A product with
     no known price on a side adds nothing to that side rather than a guess.
     """
-    records = stock_records(db, branch_id)
-    history = _price_history(db, branch_id, date.today())
-    selling = _latest_selling_prices(db, branch_id)
+    if records is None:
+        records = stock_records(db, branch_id)
+    if history is None:
+        history = _price_history(db, branch_id, date.today(), code_map=code_map, vouchers=vouchers)
+    selling = _latest_selling_prices(db, branch_id, orders=orders, vouchers=vouchers, code_map=code_map)
     potential = 0.0
     cost = 0.0
     for row in records:
@@ -408,32 +630,35 @@ def _shares(items: dict[str, dict], total: float, field: str = "revenue") -> lis
     ]
 
 
-def _sales_breakdown(orders: list[CustomerOrder]) -> tuple[dict, dict, dict]:
+def _sales_breakdown(
+    orders: list[CustomerOrder],
+    *,
+    voucher_lines: tuple[SupplierVoucherLine, ...] = (),
+    code_map: dict[str, str] | None = None,
+) -> tuple[dict, dict, dict]:
     """Sales by customer, by product and by product group (all by what was ordered)."""
     customers: dict[str, dict] = {}
     products: dict[str, dict] = {}
     groups: dict[str, dict] = {}
-    for order in orders:
-        name = order.customer_name.strip()
+    sale_lines = [
+        (order.customer_name, line) for order in orders for line in order.lines
+    ]
+    sale_lines.extend((line.customer_name, line) for line in voucher_lines)
+    for name, line in sale_lines:
+        amount = priced_amount(line.quantity_pairs, line.unit, _line_selling_price_mmk(line))
+        name = name.strip()
         if name:
             customers.setdefault(
                 _normal_customer(name), {"name": name, "revenue": 0.0}
-            )["revenue"] += _order_total(order)
-        for line in order.lines:
-            amount = priced_amount(
-                line.quantity_pairs, line.unit, float(line.selling_price)
-            )
-            code = line.stock_code.strip()
-            if code:
-                item = products.setdefault(
-                    code.lower(), {"name": code, "revenue": 0.0, "pairs": 0}
-                )
-                item["revenue"] += amount
-                item["pairs"] += max(0, int(line.quantity_pairs))
-            group = str(getattr(line.product_group, "value", line.product_group))
-            groups.setdefault(group, {"name": group, "revenue": 0.0})["revenue"] += (
-                amount
-            )
+            )["revenue"] += amount
+        raw_code = line.stock_code.strip()
+        if raw_code:
+            code = code_map.get(raw_code.casefold(), raw_code) if code_map is not None else raw_code
+            item = products.setdefault(code.lower(), {"name": code, "revenue": 0.0, "pairs": 0})
+            item["revenue"] += amount
+            item["pairs"] += max(0, int(line.quantity_pairs))
+        group = stored_inventory_group(line)
+        groups.setdefault(group, {"name": group, "revenue": 0.0})["revenue"] += amount
     return customers, products, groups
 
 
@@ -483,30 +708,49 @@ def _paid_on(order: CustomerOrder) -> float:
     return sum(float(payment.amount) for payment in order.payments)
 
 
-def open_orders(db: Session, branch_id: str | None) -> list[CustomerOrder]:
+def open_orders(
+    db: Session,
+    branch_id: str | None,
+    *,
+    orders: list[CustomerOrder] | None = None,
+    delivered: dict[str, dict[str, int]] | None = None,
+    code_map: dict[str, str] | None = None,
+) -> list[CustomerOrder]:
     """Every order that is not finished: not cancelled, and either not fully delivered or not
     fully paid. The same rule the Customers page uses for its Open orders tab, so the two
     always agree."""
-    orders = [order for order in _all_orders(db, branch_id) if not order.cancelled]
-    delivered = delivered_pairs_by_order(db, [order.id for order in orders], branch_id)
+    active_orders = (
+        [order for order in orders if not order.cancelled]
+        if orders is not None
+        else [order for order in _all_orders(db, branch_id) if not order.cancelled]
+    )
+    if delivered is None:
+        delivered = delivered_pairs_by_order(
+            db, [order.id for order in active_orders], branch_id, code_map=code_map
+        )
     result = []
-    for order in orders:
+    for order in active_orders:
         _, status = _order_state(order, _delivered_total(delivered, order.id))
         total = _order_total(order)
         paid = _paid_on(order)
-        paid_up = paid > 0 and paid >= total
+        paid_up = round(paid) >= round(total)
         if status != "fulfilled" or not paid_up:
             result.append(order)
     return result
 
 
 def open_revenue_dashboard(
-    db: Session, branch_id: str | None, today: date | None = None
+    db: Session,
+    branch_id: str | None,
+    today: date | None = None,
+    *,
+    open_order_rows: list[CustomerOrder] | None = None,
+    vouchers: list[SupplierVoucher] | None = None,
 ) -> dict:
     """The Revenue tab with no period: all orders still open, how much they are worth, how
     much has been received on them and how much is left to collect (received + left = total)."""
     today = today or date.today()
-    orders = open_orders(db, branch_id)
+    orders = open_order_rows if open_order_rows is not None else open_orders(db, branch_id)
     total = sum(_order_total(order) for order in orders)
     received = sum(_paid_on(order) for order in orders)
     left = total - received
@@ -533,6 +777,26 @@ def open_revenue_dashboard(
                 band["left"] += balance
                 band["order_count"] += 1
                 break
+    voucher_orders = 0
+    for norm, row in _voucher_customer_ledger(db, branch_id, today, vouchers=vouchers).items():
+        if round(row["balance_due"]) <= 0:
+            continue
+        total += row["gross"]
+        received += row["paid"]
+        left += row["balance_due"]
+        voucher_orders += row["order_count"]
+        age = max(0, (today - row["first_date"]).days)
+        item = owing.setdefault(
+            norm, {"name": row["customer_name"], "left": 0.0, "order_count": 0, "oldest_days": 0},
+        )
+        item["left"] += row["balance_due"]
+        item["order_count"] += row["order_count"]
+        item["oldest_days"] = max(item["oldest_days"], age)
+        for band, (_, low, high) in zip(bands, AGE_BANDS):
+            if age >= low and (high is None or age <= high):
+                band["left"] += row["balance_due"]
+                band["order_count"] += row["order_count"]
+                break
     owed_total = sum(item["left"] for item in owing.values())
     debtors = [
         {**item, "share_pct": item["left"] / owed_total * 100}
@@ -542,7 +806,7 @@ def open_revenue_dashboard(
     ]
     return {
         "scope": "open",
-        "order_count": len(orders),
+        "order_count": len(orders) + voucher_orders,
         "open_total": total,
         "received": received,
         "left": left,
@@ -552,12 +816,28 @@ def open_revenue_dashboard(
     }
 
 
-def revenue_dashboard(db: Session, branch_id: str | None, window) -> dict:
-    rows = _delivery_rows(db, branch_id, window.start, window.end)
-    previous_rows = _delivery_rows(
-        db, branch_id, window.previous_start, window.previous_end
-    )
-    history = _price_history(db, branch_id, window.end)
+def revenue_dashboard(
+    db: Session,
+    branch_id: str | None,
+    window,
+    *,
+    records: list[dict] | None = None,
+    history: dict[str, list[_PriceEntry]] | None = None,
+    code_map: dict[str, str] | None = None,
+    all_orders: list[CustomerOrder] | None = None,
+    all_vouchers: list[SupplierVoucher] | None = None,
+) -> dict:
+    if code_map is None:
+        code_map = stock_code_identity_map(db)
+    min_start = min(window.start, window.previous_start)
+    max_end = max(window.end, window.previous_end)
+    combined_rows = _delivery_rows(db, branch_id, min_start, max_end, code_map=code_map)
+    rows = [r for r in combined_rows if window.start <= r["movement"].delivered_on <= window.end]
+    previous_rows = [
+        r for r in combined_rows if window.previous_start <= r["movement"].delivered_on <= window.previous_end
+    ]
+    if history is None:
+        history = _price_history(db, branch_id, max(window.end, date.today()), code_map=code_map, vouchers=all_vouchers)
 
     revenue = 0.0
     previous_revenue = sum(_delivered_amount(row)[1] for row in previous_rows)
@@ -569,8 +849,9 @@ def revenue_dashboard(db: Session, branch_id: str | None, window) -> dict:
         revenue += amount
         day = row["movement"].delivered_on
         by_day[day] += amount
-        code = row["movement"].stock_code.strip()
-        if code:
+        raw_code = row["movement"].stock_code.strip()
+        if raw_code:
+            code = code_map.get(raw_code.casefold(), raw_code) if code_map is not None else raw_code
             norm = code.lower()
             if norm not in by_product:
                 by_product[norm] = {
@@ -582,21 +863,31 @@ def revenue_dashboard(db: Session, branch_id: str | None, window) -> dict:
             by_product[norm]["quantity_pairs"] += qty
             by_product[norm]["quantity_sets"] = by_product[norm]["quantity_pairs"] // 6
             by_product[norm]["delivered_revenue"] += amount
-        by_factory[_factory(history, row["movement"].stock_code, day)] += amount
+        source = row["source_voucher"] or row["voucher"]
+        factory = source.supplier_name.strip() if source is not None else ""
+        by_factory[factory or _factory(history, row["movement"].stock_code, day)] += amount
 
-    collected_rows = _payments(db, branch_id, window.start, window.end)
+    combined_payments = _payments(db, branch_id, min_start, max_end)
+    collected_rows = [p for p in combined_payments if window.start <= p.paid_on <= window.end]
     collected = sum(float(payment.amount) for payment in collected_rows)
     previous_collected = sum(
         float(payment.amount)
-        for payment in _payments(
-            db, branch_id, window.previous_start, window.previous_end
-        )
+        for payment in combined_payments
+        if window.previous_start <= payment.paid_on <= window.previous_end
     )
     collected_by_day: dict[date, float] = defaultdict(float)
     for payment in collected_rows:
         collected_by_day[payment.paid_on] += float(payment.amount)
 
-    potential_sales, stock_cost = _stock_values(db, branch_id)
+    potential_sales, stock_cost = _stock_values(
+        db,
+        branch_id,
+        records=records,
+        history=history,
+        code_map=code_map,
+        orders=all_orders,
+        vouchers=all_vouchers,
+    )
     factories = sorted(
         (
             {"factory_name": name, "delivered_revenue": amount}
@@ -615,10 +906,17 @@ def revenue_dashboard(db: Session, branch_id: str | None, window) -> dict:
 
     # The Revenue tab's own figures. They follow orders placed in the window, so one reading
     # holds together: total sales = received + left to collect.
-    orders = _sales_in(db, branch_id, window.start, window.end)
-    previous_orders = _sales_in(
-        db, branch_id, window.previous_start, window.previous_end
-    )
+    if all_orders is not None:
+        active_all = [o for o in all_orders if not o.cancelled]
+        orders = [o for o in active_all if window.start <= o.order_date <= window.end]
+        previous_orders = [
+            o for o in active_all if window.previous_start <= o.order_date <= window.previous_end
+        ]
+    else:
+        orders = _sales_in(db, branch_id, window.start, window.end)
+        previous_orders = _sales_in(
+            db, branch_id, window.previous_start, window.previous_end
+        )
     sales = sum(_order_total(order) for order in orders)
     previous_sales = sum(_order_total(order) for order in previous_orders)
     sales_received = sum(
@@ -627,14 +925,67 @@ def revenue_dashboard(db: Session, branch_id: str | None, window) -> dict:
         for payment in order.payments
         if payment.paid_on <= window.end
     )
-    by_customer, by_product_sales, by_group = _sales_breakdown(orders)
-    top_customers = _shares(by_customer, sales)
     sales_by_day: dict[date, float] = defaultdict(float)
     for order in orders:
         sales_by_day[order.order_date] += _order_total(order)
     previous_sales_by_day: dict[date, float] = defaultdict(float)
     for order in previous_orders:
         previous_sales_by_day[order.order_date] += _order_total(order)
+    voucher_lines = []
+    vouchers_source = (
+        [
+            v
+            for v in all_vouchers
+            if min_start <= v.voucher_date <= window.end
+        ]
+        if all_vouchers is not None
+        else _vouchers(db, branch_id, min_start, window.end)
+    )
+    for voucher in vouchers_source:
+        sold = [line for line in voucher.lines if line.customer_name.strip()]
+        amount = sum(priced_amount(line.quantity_pairs, line.unit, _line_selling_price_mmk(line)) for line in sold)
+        if window.start <= voucher.voucher_date <= window.end:
+            voucher_lines.extend(sold)
+            sales += amount
+            sales_by_day[voucher.voucher_date] += amount
+            sales_received += sum(
+                float(payment.amount)
+                for payment in voucher.payments
+                if payment.order_id is None and payment.direction == "customer" and payment.paid_on <= window.end
+            )
+        if window.previous_start <= voucher.voucher_date <= window.previous_end:
+            previous_sales += amount
+            previous_sales_by_day[voucher.voucher_date] += amount
+    spot_in_window: list[dict] = []
+    for row in rows:
+        if row["movement"].stock_source_type != "unassigned_spot":
+            continue
+        _, amt = _delivered_amount(row)
+        spot_in_window.append(row)
+        sales += amt
+        sales_by_day[row["movement"].delivered_on] += amt
+    for row in previous_rows:
+        if row["movement"].stock_source_type != "unassigned_spot":
+            continue
+        _, amt = _delivered_amount(row)
+        previous_sales += amt
+        previous_sales_by_day[row["movement"].delivered_on] += amt
+    by_customer, by_product_sales, by_group = _sales_breakdown(orders, voucher_lines=tuple(voucher_lines), code_map=code_map)
+    for row in spot_in_window:
+        movement = row["movement"]
+        _, amt = _delivered_amount(row)
+        cname = movement.customer_name.strip()
+        if cname:
+            by_customer.setdefault(_normal_customer(cname), {"name": cname, "revenue": 0.0})["revenue"] += amt
+        raw_code = movement.stock_code.strip()
+        if raw_code:
+            code = code_map.get(raw_code.casefold(), raw_code)
+            item = by_product_sales.setdefault(code.lower(), {"name": code, "revenue": 0.0, "pairs": 0})
+            item["revenue"] += amt
+            item["pairs"] += max(0, int(movement.quantity_pairs))
+        group = stored_inventory_group(movement)
+        by_group.setdefault(group, {"name": group, "revenue": 0.0})["revenue"] += amt
+    top_customers = _shares(by_customer, sales)
     now_running = _cumulative(sales_by_day, window.start, window.end)
     before_running = _cumulative(
         previous_sales_by_day, window.previous_start, window.previous_end
@@ -718,12 +1069,15 @@ def _cost_to_bring_in(
     """Transportation cost by its own recorded date, not the receiving's arrival date."""
     query = (
         db.query(ReceivingCost)
-        .join(Receiving)
+        .outerjoin(Receiving, ReceivingCost.receiving_id == Receiving.id)
+        .outerjoin(SupplierVoucher, ReceivingCost.voucher_id == SupplierVoucher.id)
         .filter(ReceivingCost.cost_date >= start, ReceivingCost.cost_date <= end)
     )
-    return sum(
-        float(cost.amount) for cost in _branch(query, Receiving, branch_id).all()
-    )
+    if branch_id is not None:
+        query = query.filter(
+            (SupplierVoucher.branch_id == branch_id) | (Receiving.branch_id == branch_id)
+        )
+    return sum(float(cost.amount) for cost in query.all())
 
 
 def _profit_figure(value: float | None, previous: float | None) -> dict:
@@ -737,19 +1091,14 @@ def _profit_figure(value: float | None, previous: float | None) -> dict:
     }
 
 
-def _transportation_by_voucher(db: Session, branch_id: str | None) -> dict[str, float]:
-    """All transportation charges, grouped by the voucher of the receiving they belong to."""
-    query = db.query(Receiving.voucher_no, ReceivingCost.amount).join(
-        ReceivingCost, ReceivingCost.receiving_id == Receiving.id
-    )
-    totals: dict[str, float] = defaultdict(float)
-    for voucher_no, amount in _branch(query, Receiving, branch_id).all():
-        totals[voucher_no] += float(amount)
-    return totals
-
-
 def _landed_cost_history(
-    db: Session, branch_id: str | None, through: date
+    db: Session,
+    branch_id: str | None,
+    through: date,
+    *,
+    code_map: dict[str, str] | None = None,
+    vouchers: list[SupplierVoucher] | None = None,
+    transportation: dict[tuple[str, str], float] | None = None,
 ) -> dict[str, list[tuple[date, int, float, float]]]:
     """Known per-pair product and transportation cost by stock code.
 
@@ -758,17 +1107,25 @@ def _landed_cost_history(
     traced to an individual voucher, the latest voucher for the product at delivery is the
     same practical estimate used elsewhere in this dashboard.
     """
-    query = (
-        db.query(SupplierVoucher)
-        .options(selectinload(SupplierVoucher.lines))
-        .filter(SupplierVoucher.voucher_date <= through)
-    )
-    transportation = _transportation_by_voucher(db, branch_id)
+    if transportation is None:
+        transportation = transportation_by_voucher(db, branch_id)
+    if vouchers is None:
+        query = (
+            db.query(SupplierVoucher)
+            .options(selectinload(SupplierVoucher.lines))
+            .filter(SupplierVoucher.voucher_date <= through)
+        )
+        vouchers = _branch(query, SupplierVoucher, branch_id).all()
+    else:
+        vouchers = [v for v in vouchers if v.voucher_date <= through]
+    if vouchers and code_map is None:
+        code_map = stock_code_identity_map(db)
+    code_map = code_map or {}
     history: dict[str, list[tuple[date, int, float, float]]] = defaultdict(list)
-    for voucher in _branch(query, SupplierVoucher, branch_id).all():
+    for voucher in vouchers:
         total_pairs = sum(max(0, int(line.quantity_pairs)) for line in voucher.lines)
         transportation_per_pair = (
-            transportation[voucher.voucher_no] / total_pairs if total_pairs else 0.0
+            transportation.get((voucher.branch_id, voucher.voucher_no), 0.0) / total_pairs if total_pairs else 0.0
         )
         factor = voucher_price_factor(voucher)
         for line in voucher.lines:
@@ -784,7 +1141,8 @@ def _landed_cost_history(
                 )
                 / quantity
             )
-            history[line.stock_code.strip().lower()].append(
+            canonical_key = code_map.get(line.stock_code.strip().casefold(), line.stock_code.strip().upper()).lower()
+            history[canonical_key].append(
                 (
                     voucher.voucher_date,
                     quantity,
@@ -796,11 +1154,20 @@ def _landed_cost_history(
 
 
 def _landed_cost_per_pair(
-    history: dict[str, list[tuple[date, int, float, float]]], code: str, on: date
+    history: dict[str, list[tuple[date, int, float, float]]],
+    code: str,
+    on: date,
+    code_map: dict[str, str] | None = None,
 ) -> tuple[float, float] | None:
     """Estimated `(product, transportation)` cost for a delivered pair, or None when unknown."""
+    raw = code.strip()
+    lookup_key = (
+        code_map.get(raw.casefold(), raw.upper()).lower()
+        if code_map is not None
+        else raw.lower()
+    )
     entries = [
-        entry for entry in history.get(code.strip().lower(), []) if entry[0] <= on
+        entry for entry in history.get(lookup_key, []) if entry[0] <= on
     ]
     if not entries:
         return None
@@ -825,9 +1192,10 @@ def product_profit_rows(
     A delivery with no available supplier cost carries its revenue in
     ``uncosted_revenue`` so a metric rule can exclude, rather than guess, that product.
     """
-    history = _landed_cost_history(db, branch_id, end)
+    code_map = stock_code_identity_map(db)
+    history = _landed_cost_history(db, branch_id, end, code_map=code_map)
     result: list[dict[str, object]] = []
-    for row in _delivery_rows(db, branch_id, start, end):
+    for row in _delivery_rows(db, branch_id, start, end, code_map=code_map):
         movement = row["movement"]
         line = row["line"]
         quantity, revenue = _delivered_amount(row)
@@ -844,7 +1212,7 @@ def product_profit_rows(
             or "Unnamed product"
         )
         landed_cost = _landed_cost_per_pair(
-            history, movement.stock_code, movement.delivered_on
+            history, movement.stock_code, movement.delivered_on, code_map
         )
         result.append(
             {
@@ -866,7 +1234,14 @@ def product_profit_rows(
 
 
 def _profit_by_date(
-    db: Session, branch_id: str | None, start: date, end: date
+    db: Session,
+    branch_id: str | None,
+    start: date,
+    end: date,
+    *,
+    history: dict[str, list[tuple[date, int, float, float]]] | None = None,
+    code_map: dict[str, str] | None = None,
+    rows: list[dict] | None = None,
 ) -> dict[date, dict[str, float]]:
     """Daily delivered revenue and its attributable landed costs."""
     by_day: dict[date, dict[str, float]] = defaultdict(
@@ -877,12 +1252,20 @@ def _profit_by_date(
             "uncosted_revenue": 0.0,
         }
     )
-    history = _landed_cost_history(db, branch_id, end)
-    for row in _delivery_rows(db, branch_id, start, end):
+    if code_map is None:
+        code_map = stock_code_identity_map(db)
+    if history is None:
+        history = _landed_cost_history(db, branch_id, end, code_map=code_map)
+    delivery_rows = (
+        rows
+        if rows is not None
+        else _delivery_rows(db, branch_id, start, end, code_map=code_map)
+    )
+    for row in delivery_rows:
         quantity, revenue = _delivered_amount(row)
         day = row["movement"].delivered_on
         by_day[day]["revenue"] += revenue
-        landed_cost = _landed_cost_per_pair(history, row["movement"].stock_code, day)
+        landed_cost = _landed_cost_per_pair(history, row["movement"].stock_code, day, code_map)
         if quantity > 0 and landed_cost is None:
             by_day[day]["uncosted_revenue"] += revenue
         elif landed_cost is not None:
@@ -919,12 +1302,66 @@ def _daily_profit(day: dict[str, float]) -> tuple[float | None, float | None]:
     return gross, gross - day["transportation"]
 
 
-def gross_profit_payload(db: Session, branch_id: str | None, window) -> dict:
+def gross_profit_payload(
+    db: Session,
+    branch_id: str | None,
+    window,
+    *,
+    now_by_day: dict[date, dict[str, float]] | None = None,
+    before_by_day: dict[date, dict[str, float]] | None = None,
+    history: dict[str, list[tuple[date, int, float, float]]] | None = None,
+    code_map: dict[str, str] | None = None,
+    vouchers: list[SupplierVoucher] | None = None,
+    transportation: dict[tuple[str, str], float] | None = None,
+) -> dict:
     """Profit from delivered revenue less the delivered goods' allocated landed cost."""
-    now_by_day = _profit_by_date(db, branch_id, window.start, window.end)
-    before_by_day = _profit_by_date(
-        db, branch_id, window.previous_start, window.previous_end
-    )
+    if now_by_day is None or before_by_day is None:
+        if code_map is None:
+            code_map = stock_code_identity_map(db)
+        min_start = min(window.start, window.previous_start)
+        max_end = max(window.end, window.previous_end)
+        if history is None:
+            history = _landed_cost_history(
+                db,
+                branch_id,
+                max_end,
+                code_map=code_map,
+                vouchers=vouchers,
+                transportation=transportation,
+            )
+        combined_rows = (
+            _delivery_rows(db, branch_id, min_start, max_end, code_map=code_map)
+            if now_by_day is None and before_by_day is None
+            else None
+        )
+        if now_by_day is None:
+            now_rows = (
+                [r for r in combined_rows if window.start <= r["movement"].delivered_on <= window.end]
+                if combined_rows is not None
+                else None
+            )
+            now_by_day = _profit_by_date(
+                db, branch_id, window.start, window.end, history=history, code_map=code_map, rows=now_rows
+            )
+        if before_by_day is None:
+            before_rows = (
+                [
+                    r
+                    for r in combined_rows
+                    if window.previous_start <= r["movement"].delivered_on <= window.previous_end
+                ]
+                if combined_rows is not None
+                else None
+            )
+            before_by_day = _profit_by_date(
+                db,
+                branch_id,
+                window.previous_start,
+                window.previous_end,
+                history=history,
+                code_map=code_map,
+                rows=before_rows,
+            )
     revenue, products, transportation, missing_cost, gross, net = _profit_totals(
         now_by_day
     )
@@ -960,7 +1397,7 @@ def gross_profit_payload(db: Session, branch_id: str | None, window) -> dict:
 # --- Cost tab ---------------------------------------------------------------------------
 
 
-def _voucher_breakdown(vouchers: list[SupplierVoucher]) -> tuple[dict, dict]:
+def _voucher_breakdown(vouchers: list[SupplierVoucher], code_map: dict[str, str]) -> tuple[dict, dict]:
     """Spending by supplier and by product, by what the vouchers say."""
     suppliers: dict[str, dict] = {}
     products: dict[str, dict] = {}
@@ -972,7 +1409,8 @@ def _voucher_breakdown(vouchers: list[SupplierVoucher]) -> tuple[dict, dict]:
         item["revenue"] += voucher_totals(voucher)["total"]
         factor = voucher_price_factor(voucher)
         for line in voucher.lines:
-            code = line.stock_code.strip()
+            raw = line.stock_code.strip()
+            code = code_map.get(raw.casefold(), raw)
             if not code:
                 continue
             entry = products.setdefault(
@@ -1013,19 +1451,30 @@ def _costs_by_day(
 ) -> dict[date, float]:
     query = (
         db.query(ReceivingCost)
-        .join(Receiving)
+        .outerjoin(Receiving, ReceivingCost.receiving_id == Receiving.id)
+        .outerjoin(SupplierVoucher, ReceivingCost.voucher_id == SupplierVoucher.id)
         .filter(ReceivingCost.cost_date >= start, ReceivingCost.cost_date <= end)
     )
+    if branch_id is not None:
+        query = query.filter(
+            (SupplierVoucher.branch_id == branch_id) | (Receiving.branch_id == branch_id)
+        )
     by_day: dict[date, float] = defaultdict(float)
-    for cost in _branch(query, Receiving, branch_id).all():
+    for cost in query.all():
         by_day[cost.cost_date] += float(cost.amount)
     return by_day
 
 
-def _open_vouchers(db: Session, branch_id: str | None) -> list[SupplierVoucher]:
+def _open_vouchers(
+    db: Session,
+    branch_id: str | None,
+    *,
+    vouchers: list[SupplierVoucher] | None = None,
+) -> list[SupplierVoucher]:
     """Every supplier voucher that is not finished: not both moved into a warehouse and paid
     in full. The same rule the Suppliers page uses for its Open vouchers tab."""
-    vouchers = list_vouchers(db, branch_id)
+    if vouchers is None:
+        vouchers = list_vouchers(db, branch_id)
     if not vouchers:
         return []
     received = received_pairs_by_voucher_no(
@@ -1045,19 +1494,23 @@ def _open_vouchers(db: Session, branch_id: str | None) -> list[SupplierVoucher]:
             and pending[voucher.id]["to_move"] == 0
             and pending[voucher.id]["to_count"] == 0
         )
-        paid_up = totals["paid"] > 0 and totals["paid"] >= totals["total"]
+        paid_up = round(totals["paid"]) >= round(totals["total"])
         if not (moved_in and paid_up):
             result.append(voucher)
     return result
 
 
 def open_cost_dashboard(
-    db: Session, branch_id: str | None, today: date | None = None
+    db: Session,
+    branch_id: str | None,
+    today: date | None = None,
+    *,
+    vouchers: list[SupplierVoucher] | None = None,
 ) -> dict:
     """The Cost tab with no period: all supplier vouchers still open, how much they are worth,
     how much has been paid and how much is left to pay (paid + left = total)."""
     today = today or date.today()
-    vouchers = _open_vouchers(db, branch_id)
+    vouchers = _open_vouchers(db, branch_id, vouchers=vouchers)
     total = sum(voucher_totals(v)["total"] for v in vouchers)
     paid = sum(voucher_totals(v)["paid"] for v in vouchers)
 
@@ -1103,7 +1556,16 @@ def open_cost_dashboard(
 
 
 def cost_dashboard(db: Session, branch_id: str | None, window) -> dict:
-    vouchers = _vouchers(db, branch_id, window.start, window.end)
+    max_date = max(window.end, window.previous_end)
+    all_vouchers = _vouchers(db, branch_id, date.min, max_date)
+    vouchers = [
+        v for v in all_vouchers if window.start <= v.voucher_date <= window.end
+    ]
+    previous_vouchers = [
+        v
+        for v in all_vouchers
+        if window.previous_start <= v.voucher_date <= window.previous_end
+    ]
     by_factory: dict[str, float] = defaultdict(float)
     goods = 0.0
     for voucher in vouchers:
@@ -1116,13 +1578,15 @@ def cost_dashboard(db: Session, branch_id: str | None, window) -> dict:
     # What is still unpaid to suppliers at the end of the window, counting only payments
     # known by then — the same "as of the end date" reading as the Revenue tab's receivables.
     unpaid = []
-    for voucher in _vouchers(db, branch_id, date.min, window.end):
+    for voucher in all_vouchers:
+        if voucher.voucher_date > window.end:
+            continue
         balance = voucher_totals(voucher)["total"] - sum(
             float(payment.amount)
             for payment in voucher.payments
-            if payment.paid_on <= window.end
+            if payment.paid_on <= window.end and is_supplier_payment(payment)
         )
-        if balance > 0:
+        if round(balance) > 0:
             unpaid.append((voucher, balance))
     unpaid.sort(
         key=lambda item: (item[0].voucher_date, item[0].voucher_no), reverse=True
@@ -1140,9 +1604,6 @@ def cost_dashboard(db: Session, branch_id: str | None, window) -> dict:
 
     # The tab's own figures: total cost = what was paid + what is left to pay, on the vouchers
     # dated in the window plus what it cost to bring the goods in (counted as already paid).
-    previous_vouchers = _vouchers(
-        db, branch_id, window.previous_start, window.previous_end
-    )
     previous_goods = sum(voucher_totals(v)["total"] for v in previous_vouchers)
     previous_cost = _cost_to_bring_in(
         db, branch_id, window.previous_start, window.previous_end
@@ -1151,9 +1612,9 @@ def cost_dashboard(db: Session, branch_id: str | None, window) -> dict:
         float(payment.amount)
         for v in vouchers
         for payment in v.payments
-        if payment.paid_on <= window.end
+        if payment.paid_on <= window.end and is_supplier_payment(payment)
     )
-    suppliers, products = _voucher_breakdown(vouchers)
+    suppliers, products = _voucher_breakdown(vouchers, stock_code_identity_map(db))
     top_suppliers = _shares(suppliers, goods, "amount")
     spend_by_day: dict[date, float] = defaultdict(float)
     for voucher in vouchers:
@@ -1171,9 +1632,18 @@ def cost_dashboard(db: Session, branch_id: str | None, window) -> dict:
     before_running = _cumulative(
         previous_spend_by_day, window.previous_start, window.previous_end
     )
-    profit_by_day = _profit_by_date(db, branch_id, window.start, window.end)
+    code_map = stock_code_identity_map(db)
+    landed_history = _landed_cost_history(db, branch_id, max_date, code_map=code_map)
+    profit_by_day = _profit_by_date(
+        db, branch_id, window.start, window.end, history=landed_history, code_map=code_map
+    )
     previous_profit_by_day = _profit_by_date(
-        db, branch_id, window.previous_start, window.previous_end
+        db,
+        branch_id,
+        window.previous_start,
+        window.previous_end,
+        history=landed_history,
+        code_map=code_map,
     )
     previous_days = list(each_day(window.previous_start, window.previous_end))
     today = date.today()
@@ -1219,7 +1689,13 @@ def cost_dashboard(db: Session, branch_id: str | None, window) -> dict:
             }
             for index, day in enumerate(each_day(window.start, window.end))
         ],
-        "profit": gross_profit_payload(db, branch_id, window),
+        "profit": gross_profit_payload(
+            db,
+            branch_id,
+            window,
+            now_by_day=profit_by_day,
+            before_by_day=previous_profit_by_day,
+        ),
         "goods_purchased": goods,
         "cost_to_bring_in": cost,
         "total_cost": total_cost,
@@ -1275,7 +1751,42 @@ def _usual_gap(days: set[date]) -> int | None:
     return max(1, round(median(gaps)))
 
 
-def _habits(all_orders: list[CustomerOrder]) -> dict[str, dict]:
+@dataclass
+class VoucherCustomerOrder:
+    voucher: SupplierVoucher
+    customer_name: str
+    lines: list[SupplierVoucherLine]
+
+    @property
+    def order_date(self) -> date:
+        return self.voucher.voucher_date
+
+    @property
+    def amount(self) -> float:
+        return sum(priced_amount(line.quantity_pairs, line.unit, _line_selling_price_mmk(line)) for line in self.lines)
+
+    @property
+    def remaining(self) -> int:
+        return sum(max(0, line.quantity_pairs - line.delivered_quantity_pairs - line.lost_quantity_pairs) for line in self.lines)
+
+    @property
+    def delivered(self) -> int:
+        return sum(line.delivered_quantity_pairs for line in self.lines)
+
+
+def _voucher_customer_orders(db: Session, branch_id: str | None, end: date) -> list[VoucherCustomerOrder]:
+    orders = []
+    for voucher in _vouchers(db, branch_id, date.min, end):
+        grouped: dict[str, VoucherCustomerOrder] = {}
+        for line in voucher.lines:
+            name = line.customer_name.strip()
+            if name:
+                grouped.setdefault(_normal_customer(name), VoucherCustomerOrder(voucher, name, [])).lines.append(line)
+        orders.extend(grouped.values())
+    return orders
+
+
+def _habits(all_orders: Iterable[CustomerOrder | VoucherCustomerOrder]) -> dict[str, dict]:
     """Each customer's order days and usual gap between them (None when too few to say)."""
     habits: dict[str, dict] = {}
     for order in all_orders:
@@ -1320,17 +1831,39 @@ FULFILLMENT_STAGES = {
 
 
 def open_customer_dashboard(
-    db: Session, branch_id: str | None, today: date | None = None
+    db: Session,
+    branch_id: str | None,
+    today: date | None = None,
+    *,
+    all_orders: list[CustomerOrder] | None = None,
+    open_order_rows: list[CustomerOrder] | None = None,
+    delivered: dict[str, dict[str, int]] | None = None,
+    code_map: dict[str, str] | None = None,
 ) -> dict:
     """The Customer tab with no period: who is waiting for delivery and why,
     how often customers buy, and who has gone quiet compared with their own habit."""
     today = today or date.today()
-    all_orders = [order for order in _all_orders(db, branch_id) if not order.cancelled]
-    open_ids = {order.id for order in open_orders(db, branch_id)}
-    open_list = [order for order in all_orders if order.id in open_ids]
-    delivered = delivered_pairs_by_order(
-        db, [order.id for order in open_list], branch_id
-    )
+    if all_orders is None:
+        all_orders = [order for order in _all_orders(db, branch_id) if not order.cancelled]
+    else:
+        all_orders = [order for order in all_orders if not order.cancelled]
+    if code_map is None:
+        code_map = stock_code_identity_map(db)
+    code_map = code_map or {}
+    if delivered is None:
+        delivered = delivered_pairs_by_order(
+            db, [order.id for order in all_orders], branch_id, code_map=code_map
+        )
+    if open_order_rows is None:
+        open_list = open_orders(
+            db,
+            branch_id,
+            orders=all_orders,
+            delivered=delivered,
+            code_map=code_map,
+        )
+    else:
+        open_list = open_order_rows
 
     # Where the open orders are on their way to the customer, in the order they travel.
     stages = {
@@ -1350,20 +1883,23 @@ def open_customer_dashboard(
     waiting: dict[str, dict] = {}
     to_deliver = 0
     ready_total = 0
+    code_for = lambda raw: code_map.get(raw.strip().casefold(), raw.strip().upper())
     for order in open_list:
         sent = delivered.get(order.id, {})
         left = ready = 0
         for line in order.lines:
+            c_code = code_for(line.stock_code)
+            sent_pairs = sent.get(c_code, sent.get(line.stock_code, 0))
             line_left = max(
                 0,
                 line.quantity_pairs
                 - line.lost_quantity_pairs
-                - sent.get(line.stock_code, 0),
+                - sent_pairs,
             )
             left += line_left
             ready += min(
                 line_left,
-                max(0, line.allocated_quantity_pairs - sent.get(line.stock_code, 0)),
+                max(0, line.allocated_quantity_pairs - sent_pairs),
             )
         if left <= 0:
             continue
@@ -1386,20 +1922,75 @@ def open_customer_dashboard(
         item["oldest_days"] = max(
             item["oldest_days"], max(0, (today - order.order_date).days)
         )
+    voucher_orders = _voucher_customer_orders(db, branch_id, today)
+    pending_vouchers = [order for order in voucher_orders if order.remaining > 0]
+    if pending_vouchers:
+        warehouse_colors: dict[str, dict[str, int]] = defaultdict(lambda: defaultdict(int))
+        for record in stock_records(db, branch_id, code_map=code_map):
+            for location in record["locations"]:
+                for color, pairs in color_qty_pairs_by_color(location["warehouse_colors"], WholesaleUnit.SET).items():
+                    warehouse_colors[record["stock_code"]][color] += pairs
+        for stock_code, colors in warehouse_colors.items():
+            reserved = allocated_color_pairs_for_stock_code(db, branch_id, stock_code)
+            for color, res_pairs in reserved.items():
+                if color in colors:
+                    colors[color] = max(0, colors[color] - res_pairs)
+
+        sent_by_line: dict[str, dict[str, int]] = defaultdict(lambda: defaultdict(int))
+        pending_ids = {line.id for order in pending_vouchers for line in order.lines}
+        for movement in db.query(WholesaleStockMovement).filter(WholesaleStockMovement.voucher_line_id.in_(pending_ids)):
+            for color, pairs in color_qty_pairs_by_color(
+                movement.color_breakdown, movement.unit, movement.unit_conversions,
+            ).items():
+                sent_by_line[movement.voucher_line_id][color] += pairs
+
+        for order in sorted(pending_vouchers, key=lambda row: (row.order_date, row.voucher.voucher_no, row.customer_name)):
+            ready = 0
+            for line in order.lines:
+                remaining = max(0, line.quantity_pairs - line.delivered_quantity_pairs - line.lost_quantity_pairs)
+                colors = warehouse_colors[code_for(line.stock_code)]
+                if remaining <= 0 or not colors:
+                    continue
+                need = color_qty_pairs_by_color(line.color_breakdown, line.unit, line.unit_conversions)
+                sent_colors = sent_by_line[line.id]
+                for color in (colors if line.color_override else need):
+                    owed = remaining if line.color_override else max(0, need[color] - sent_colors.get(color, 0))
+                    taken = min(remaining, owed, colors.get(color, 0))
+                    if taken > 0:
+                        colors[color] -= taken
+                        ready += taken
+                        remaining -= taken
+            age = max(0, (today - order.order_date).days)
+            stage = (
+                "partly_delivered" if order.delivered else
+                "ready_to_deliver" if ready else "waiting_for_stock"
+            )
+            stages[stage]["orders"] += 1
+            stages[stage]["left_pairs"] += order.remaining
+            stages[stage]["oldest_days"] = max(stages[stage]["oldest_days"], age)
+            item = waiting.setdefault(_normal_customer(order.customer_name), {
+                "name": order.customer_name, "left_pairs": 0, "ready_pairs": 0, "order_count": 0, "oldest_days": 0,
+            })
+            item["left_pairs"] += order.remaining
+            item["ready_pairs"] += ready
+            item["order_count"] += 1
+            item["oldest_days"] = max(item["oldest_days"], age)
+            to_deliver += order.remaining
+            ready_total += ready
     waiting_rows = sorted(
         waiting.values(),
         key=lambda row: (-row["oldest_days"], -row["left_pairs"], row["name"].lower()),
     )
 
     # Who has not ordered for longer than their own usual gap.
-    habits = _habits(all_orders)
+    habits = _habits([*all_orders, *voucher_orders])
     inactive = {
         _normal_customer(row.name)
         for row in db.query(WholesaleCustomer).filter(
             WholesaleCustomer.active.is_(False)
         )
     }
-    open_names = {_normal_customer(order.customer_name) for order in open_list}
+    open_names = {_normal_customer(order.customer_name) for order in [*open_list, *pending_vouchers]}
     unknown = 0
     known = 0
     quiet = []
@@ -1426,9 +2017,7 @@ def open_customer_dashboard(
     quiet.sort(key=lambda row: (-row["times_usual"], row["name"].lower()))
     return {
         "scope": "open",
-        "open_customer_count": len(
-            {_normal_customer(o.customer_name) for o in open_list}
-        ),
+        "open_customer_count": len(open_names),
         "to_deliver_pairs": to_deliver,
         "ready_pairs": ready_total,
         "fulfillment": [
@@ -1456,26 +2045,33 @@ def _customer_period_headline(active: int, new: int, repeat_share_pct: float) ->
 
 
 def customer_dashboard(db: Session, branch_id: str | None, window) -> dict:
+    all_orders = [o for o in _all_orders(db, branch_id) if not o.cancelled]
+    all_orders.sort(key=lambda o: (o.order_date, o.order_no))
     orders = [
-        o for o in _orders(db, branch_id, window.start, window.end) if not o.cancelled
+        o for o in all_orders if window.start <= o.order_date <= window.end
     ]
     previous_orders = [
         o
-        for o in _orders(db, branch_id, window.previous_start, window.previous_end)
-        if not o.cancelled
+        for o in all_orders
+        if window.previous_start <= o.order_date <= window.previous_end
     ]
-    all_orders = [o for o in _all_orders(db, branch_id) if not o.cancelled]
 
-    names = {_normal_customer(o.customer_name) for o in orders}
-    previous_period_names = {_normal_customer(o.customer_name) for o in previous_orders}
+    voucher_orders = _voucher_customer_orders(db, branch_id, window.end)
+    voucher_period = [row for row in voucher_orders if window.start <= row.order_date <= window.end]
+    combined = [*all_orders, *voucher_orders]
+    names = {_normal_customer(o.customer_name) for o in [*orders, *voucher_period]}
+    previous_period_names = {
+        _normal_customer(o.customer_name) for o in [*previous_orders, *voucher_orders]
+        if window.previous_start <= o.order_date <= window.previous_end
+    }
     earlier_names = {
         _normal_customer(o.customer_name)
-        for o in all_orders
+        for o in combined
         if o.order_date < window.start
     }
     earlier_than_previous = {
         _normal_customer(o.customer_name)
-        for o in all_orders
+        for o in combined
         if o.order_date < window.previous_start
     }
     new_names = names - earlier_names
@@ -1488,12 +2084,12 @@ def customer_dashboard(db: Session, branch_id: str | None, window) -> dict:
 
     # Who ordered the most, by what they ordered (not by what has been delivered yet).
     ordered_by_customer: dict[str, dict] = {}
-    for order in orders:
+    for order in [*orders, *voucher_period]:
         key = _normal_customer(order.customer_name)
         item = ordered_by_customer.setdefault(
             key, {"customer_name": order.customer_name.strip(), "ordered_value": 0.0}
         )
-        item["ordered_value"] += _ordered_value([order])
+        item["ordered_value"] += (order.amount if isinstance(order, VoucherCustomerOrder) else _ordered_value([order]))
     ranking = sorted(
         ordered_by_customer.values(), key=lambda row: row["ordered_value"], reverse=True
     )
@@ -1501,9 +2097,9 @@ def customer_dashboard(db: Session, branch_id: str | None, window) -> dict:
     # What new and repeat customers each ordered in the window, and who the new ones are.
     sales_new = sales_repeat = 0.0
     first_orders: dict[str, dict] = {}
-    for order in orders:
+    for order in [*orders, *voucher_period]:
         key = _normal_customer(order.customer_name)
-        value = _ordered_value([order])
+        value = (order.amount if isinstance(order, VoucherCustomerOrder) else _ordered_value([order]))
         if key in new_names:
             sales_new += value
             first = first_orders.get(key)
@@ -1523,12 +2119,12 @@ def customer_dashboard(db: Session, branch_id: str | None, window) -> dict:
     orders_by_day: dict[date, list[float]] = {
         day: [0.0, 0.0] for day in each_day(window.start, window.end)
     }
-    for order in orders:
+    for order in [*orders, *voucher_period]:
         side = 0 if _normal_customer(order.customer_name) in new_names else 1
-        orders_by_day[order.order_date][side] += _ordered_value([order])
+        orders_by_day[order.order_date][side] += (order.amount if isinstance(order, VoucherCustomerOrder) else _ordered_value([order]))
     first_month: dict[str, str] = {}
     months_active: dict[str, set[str]] = defaultdict(set)
-    for order in all_orders:
+    for order in combined:
         key = _normal_customer(order.customer_name)
         month = order.order_date.strftime("%Y-%m")
         months_active[month].add(key)
@@ -1554,7 +2150,7 @@ def customer_dashboard(db: Session, branch_id: str | None, window) -> dict:
         }
         for month in month_keys
     ]
-    frequency, pattern_unknown, typical_gap = _frequency(_habits(all_orders), names)
+    frequency, pattern_unknown, typical_gap = _frequency(_habits(combined), names)
     new_list = [
         {**row, "first_order": row["first_order"].isoformat()}
         for row in sorted(
@@ -1573,11 +2169,39 @@ def customer_dashboard(db: Session, branch_id: str | None, window) -> dict:
         else:
             status_counts["awaiting_delivery"] += 1
 
+    for order in voucher_period:
+        state_name = "fulfilled" if not order.remaining else "partly_delivered" if order.delivered else "awaiting_delivery"
+        status_counts[state_name] += 1
+    pending_vouchers = [order for order in voucher_orders if order.remaining > 0]
+
     open_orders = sorted(
         (o for o in all_orders if state[o.id][1] != "fulfilled"),
         key=lambda o: (o.order_date, o.order_no),
         reverse=True,
     )
+    awaiting = [
+        {
+            "order_id": order.id,
+            "order_no": order.order_no,
+            "customer_name": order.customer_name.strip(),
+            "order_date": order.order_date.isoformat(),
+            "remaining_pairs": state[order.id][0],
+            "status": state[order.id][1],
+        }
+        for order in open_orders
+    ]
+    awaiting.extend(
+        {
+            "order_id": order.voucher.id,
+            "order_no": order.voucher.voucher_no,
+            "customer_name": order.customer_name,
+            "order_date": order.order_date.isoformat(),
+            "remaining_pairs": order.remaining,
+            "status": "partly_delivered" if order.delivered else "waiting_for_stock",
+        }
+        for order in pending_vouchers
+    )
+    awaiting.sort(key=lambda row: (row["order_date"], row["order_no"]), reverse=True)
     return {
         **_window_payload(window),
         "active_customers": kpi_value(
@@ -1611,22 +2235,12 @@ def customer_dashboard(db: Session, branch_id: str | None, window) -> dict:
         "frequency": frequency,
         "typical_gap_days": typical_gap,
         "pattern_unknown_count": pattern_unknown,
-        "open_orders": float(len(open_orders)),
-        "order_count": len(orders),
+        "open_orders": float(len(open_orders) + len(pending_vouchers)),
+        "order_count": len(orders) + len(voucher_period),
         "total_ordered_value": sum(row["ordered_value"] for row in ranking),
         "top_customers": ranking[:TOP_CUSTOMERS],
         "delivery_status": status_counts,
-        "awaiting_orders": [
-            {
-                "order_id": order.id,
-                "order_no": order.order_no,
-                "customer_name": order.customer_name.strip(),
-                "order_date": order.order_date.isoformat(),
-                "remaining_pairs": state[order.id][0],
-                "status": state[order.id][1],
-            }
-            for order in open_orders[:AWAITING_ORDERS]
-        ],
+        "awaiting_orders": awaiting[:AWAITING_ORDERS],
     }
 
 
@@ -1700,13 +2314,16 @@ def inventory_dashboard(db: Session, branch_id: str | None, window) -> dict:
         db, branch_id, window.previous_start, window.previous_end
     )
     delivered_by_day: dict[date, int] = defaultdict(int)
+    code_map = stock_code_identity_map(db)
+    code_for = lambda raw: code_map.get(raw.strip().casefold(), raw.strip().upper())
     by_product: dict[str, dict] = {}
     for row in rows:
         movement = row["movement"]
         pairs = max(0, int(movement.quantity_pairs))
         delivered_by_day[movement.delivered_on] += pairs
-        code = movement.stock_code.strip()
-        if code:
+        raw_code = movement.stock_code.strip()
+        if raw_code:
+            code = code_for(raw_code)
             item = by_product.setdefault(
                 code.lower(),
                 {
@@ -1745,28 +2362,39 @@ def inventory_dashboard(db: Session, branch_id: str | None, window) -> dict:
 
 
 def open_inventory_dashboard(
-    db: Session, branch_id: str | None, today: date | None = None
+    db: Session,
+    branch_id: str | None,
+    today: date | None = None,
+    *,
+    records: list[dict] | None = None,
+    history: dict[str, list[_PriceEntry]] | None = None,
+    code_map: dict[str, str] | None = None,
+    vouchers: list[SupplierVoucher] | None = None,
 ) -> dict:
     """The Inventory tab with no period: stock by product group with what it cost, the products
     that have gone the longest without a delivery, and those that would run out soonest at the
     pace of the last 30 days. Pace is shown as whole sets over that real period, never per day."""
     today = today or date.today()
-    records = stock_records(db, branch_id)
-    history = _price_history(db, branch_id, today)
+    if code_map is None:
+        code_map = stock_code_identity_map(db)
+    if records is None:
+        records = stock_records(db, branch_id)
+    if history is None:
+        history = _price_history(db, branch_id, today, code_map=code_map, vouchers=vouchers)
 
     last_delivery: dict[str, date] = {}
     delivered_recent: dict[str, int] = defaultdict(int)
     recent_from = today - timedelta(days=PACE_DAYS - 1)
     movements = (
         db.query(WholesaleStockMovement)
-        .join(CustomerOrder, WholesaleStockMovement.order_id == CustomerOrder.id)
+        .outerjoin(CustomerOrder, WholesaleStockMovement.order_id == CustomerOrder.id)
         .filter(
-            CustomerOrder.cancelled.is_(False),
+            (CustomerOrder.id.is_(None)) | (CustomerOrder.cancelled.is_(False)),
             WholesaleStockMovement.delivered_on <= today,
         )
     )
     for movement in _branch(movements, WholesaleStockMovement, branch_id).all():
-        key = movement.stock_code.strip().lower()
+        key = code_map.get(movement.stock_code.strip().casefold(), movement.stock_code.strip()).lower()
         if key not in last_delivery or movement.delivered_on > last_delivery[key]:
             last_delivery[key] = movement.delivered_on
         if movement.delivered_on >= recent_from:
@@ -1782,7 +2410,7 @@ def open_inventory_dashboard(
         .filter(ReceivingPackage.opened.is_(True))
     )
     for code, when in _branch(counted, Receiving, branch_id).all():
-        key = code.strip().lower()
+        key = code_map.get(code.strip().casefold(), code.strip()).lower()
         if when is not None and (key not in first_counted or when < first_counted[key]):
             first_counted[key] = when
 

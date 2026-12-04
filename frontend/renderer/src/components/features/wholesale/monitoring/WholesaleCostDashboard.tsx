@@ -26,9 +26,6 @@ interface CostPart {
 function CostSummary({ data }: { data: CostDashboardData }): React.JSX.Element {
   return (
     <Card className="overflow-hidden p-0">
-      <p className="border-b border-border bg-bg-subtle/40 px-4 py-3 text-sm font-medium text-text-primary">
-        {data.headline}
-      </p>
       <section className="grid grid-cols-1 divide-y divide-border sm:grid-cols-4 sm:divide-x sm:divide-y-0">
         <div className="px-4 py-4 sm:py-5">
           <div className="text-xs font-semibold uppercase tracking-wider text-text-muted">
@@ -94,7 +91,7 @@ function CostBreakdownCard({
       <CardHeader
         className="mb-1.5"
         title="Cost breakdown"
-        description="Products bought and transportation cost."
+        description="Products bought and transport cost."
       />
       <RankedList
         rows={parts.map((part) => ({
@@ -142,7 +139,7 @@ export function WholesaleCostDashboard({
       share: data.goods_share_pct,
     },
     {
-      label: "Transportation cost",
+      label: "Transport costs",
       value: data.cost_to_bring_in,
       share: data.cost_share_pct,
     },
@@ -159,7 +156,7 @@ export function WholesaleCostDashboard({
           <CardHeader
             className="mb-1.5"
             title="Profit by day"
-            description="Net profit from delivered revenue, product cost and transportation cost."
+            description="Net profit from delivered revenue, product cost and transport cost."
             action={
               <ChartViewToggle view={trendView} onChange={setTrendView} />
             }

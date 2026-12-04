@@ -22,7 +22,7 @@ from app.wholesale.services.shipments_service import (
     create_shipment,
     delete_shipment,
     get_shipment,
-    list_shipments,
+    list_shipments_page,
     update_shipment,
 )
 from app.wholesale.routers.common import paginate, require_wholesale
@@ -71,6 +71,7 @@ def _shipment_out(
         "branch_id": shipment.branch_id,
         "shipment_no": shipment.shipment_no,
         "voucher_no": shipment.voucher_no,
+        "supplier_id": getattr(shipment, "supplier_id", None),
         "supplier_name": shipment.supplier_name,
         "carrier_name": shipment.carrier_name,
         "sent_on": shipment.sent_on,
@@ -99,6 +100,7 @@ def _shipment_out(
 @router.get("")
 def list_shipments_endpoint(
     search: Annotated[str, Query(max_length=100)] = "",
+    voucher_no: Annotated[str | None, Query(max_length=50)] = None,
     shipment_status: Annotated[str | None, Query()] = None,
     page: Annotated[int, Query(ge=1)] = 1,
     page_size: Annotated[int, Query(ge=1, le=2000)] = 100,
@@ -107,20 +109,24 @@ def list_shipments_endpoint(
     response: Response = None,
 ) -> list[dict]:
     require_wholesale(user)
-    shipments = list_shipments(db, user.branch_id)
+    shipments, sql_total = list_shipments_page(
+        db,
+        user.branch_id,
+        search=search,
+        voucher_no=voucher_no,
+        shipment_status=shipment_status,
+        page=page,
+        page_size=page_size,
+    )
     counts, with_receiving = counts_by_stop(db, [shipment.id for shipment in shipments])
     rows = [
         _shipment_out(shipment, counts, has_receiving=shipment.id in with_receiving)
         for shipment in shipments
     ]
-    query = search.strip().lower()
-    if query:
-        rows = [
-            row for row in rows
-            if query in row["shipment_no"].lower() or query in row["voucher_no"].lower()
-            or query in row["supplier_name"].lower() or query in row["carrier_name"].lower()
-            or any(query in stop["stop_name"].lower() for stop in row["stops"])
-        ]
+    if sql_total is not None:
+        if response is not None:
+            response.headers["X-Total-Count"] = str(sql_total)
+        return rows
     if shipment_status:
         rows = [row for row in rows if row["shipment_status"] == shipment_status]
     return paginate(rows, page, page_size, response)

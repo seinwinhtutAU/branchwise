@@ -6,7 +6,7 @@ itself shows. The sheets are named after the screens (Customers, Orders, Voucher
 Products...), use the screens' own words (Left to collect, Left to pay, Ready to deliver)
 and write quantities the way the screens do ("1 Set 3 Pairs"), so a number in the file can
 be found on screen and the other way round. Only three things are worked out here: a line's
-amount, its price per set, and a voucher's stage badge (a port of `voucherStage` in the
+amount, its price per pair, and a voucher's stage badge (a port of `voucherStage` in the
 front end). Money totals sit only on the header sheets (Orders, Vouchers), never repeated on
 the line sheets, so summing a column cannot double-count.
 """
@@ -64,7 +64,7 @@ def _as_date(value: Any) -> date | None:
 def _payment_status(order: dict) -> str:
     if order.get("order_status") == "cancelled":
         return "cancelled"
-    if order["balance_due"] <= 0:
+    if order["paid_amount"] > 0 and order["balance_due"] <= 0:
         return "paid"
     return "partial" if order["paid_amount"] > 0 else "unpaid"
 
@@ -158,9 +158,8 @@ def _voucher_stage(voucher: dict, shipments: list[dict], transfers: list[dict]) 
     return "At receiving gate" if accounted > 0 or reached_gate else "On the way"
 
 
-def _price_per_set(line: dict, price_key: str) -> float:
-    rates = line.get("unit_conversions") or DEFAULT_RATES
-    return round(priced_amount(rates["set"], WholesaleUnit(line["unit"]), line[price_key], line.get("unit_conversions")), 2)
+def _price_per_pair(line: dict, price_key: str) -> float:
+    return round(line[price_key], 2)
 
 
 def build_tables(data: dict[str, Any]) -> list[Table]:
@@ -174,25 +173,62 @@ def build_tables(data: dict[str, Any]) -> list[Table]:
     voucher_rows = [{**v, "stage_words": _voucher_stage(v, shipments, transfers)} for v in vouchers]
     voucher_lines = [{**line, "voucher": v} for v in vouchers for line in v["lines"]]
     order_lines = [{**line, "order": o} for o in orders for line in o["lines"]]
-    supplier_payments = [{**p, "voucher": v} for v in vouchers for p in v["payment"]["payments"]]
-    customer_payments = [{**p, "order": o} for o in orders for p in o["payment"]["payments"]]
+    supplier_payments = [{**p, "voucher": v} for v in vouchers for p in v["payment"]["payments"] if p.get("direction") != "customer"]
+    customer_payments = [
+        {**p, "reference": o["order_no"], "customer_name": o["customer_name"]}
+        for o in orders for p in o["payment"]["payments"]
+    ]
+    customer_payments.extend(data.get("customer_payments", []))
     costs = [{**c, "receiving": r} for r in receivings for c in r["costs"]]
+    costs.extend(
+        {**cost, "receiving": {"voucher_no": v["voucher_no"], "shipment_no": "", "supplier_name": v["supplier_name"]}}
+        for v in vouchers for cost in v.get("costs", [])
+        if not cost.get("receiving_id")
+    )
     shipment_rows = [{**s, "status_words": _label(SHIPMENT_STATUS, s["shipment_status"])} for s in shipments]
 
-    def people(master: list[dict], rows: list[dict], name_key: str, count_label: str) -> list[dict]:
-        grouped: dict[str, dict] = {m["name"]: {**m, "count": 0, "total": 0, "paid": 0, "balance": 0} for m in master}
+    def people(master: list[dict], rows: list[dict], id_key: str, name_key: str, count_label: str) -> list[dict]:
+        grouped: dict[str, dict] = {}
+        by_id: dict[str, str] = {}
+        by_norm_name: dict[str, str] = {}
+        for m in master:
+            mid = m.get("id")
+            norm = (m["name"] or "").strip().lower()
+            key = f"id:{mid}" if mid else f"name:{norm}"
+            grouped[key] = {**m, "count": 0, "total": 0, "paid": 0, "balance": 0}
+            if mid:
+                by_id[mid] = key
+            if norm and norm not in by_norm_name:
+                by_norm_name[norm] = key
+            elif norm in by_norm_name:
+                # Duplicate customer names exist: avoid ambiguous name fallback.
+                by_norm_name[norm] = ""
+
         for row in rows:
             if row.get("order_status") == "cancelled":
                 continue
-            entry = grouped.setdefault(row[name_key], {"name": row[name_key], "phone": "", "address": "", "count": 0, "total": 0, "paid": 0, "balance": 0})
+            rid = row.get(id_key)
+            rname = (row.get(name_key) or "").strip()
+            norm = rname.lower()
+            target_key = (
+                by_id.get(rid)
+                if rid and rid in by_id
+                else (by_norm_name.get(norm) or f"name:{norm}")
+            )
+            if not target_key:
+                target_key = f"name:{norm}"
+            entry = grouped.setdefault(
+                target_key,
+                {"name": rname, "phone": "", "address": "", "count": 0, "total": 0, "paid": 0, "balance": 0},
+            )
             entry["count"] += 1
             entry["total"] += row["total_amount"]
             entry["paid"] += row["paid_amount"]
             entry["balance"] += row["balance_due"]
         return sorted(grouped.values(), key=lambda e: e["name"])
 
-    customers = people(data["customers"], orders, "customer_name", "Orders")
-    suppliers = people(data["suppliers"], vouchers, "supplier_name", "Vouchers")
+    customers = people(data["customers"], orders, "customer_id", "customer_name", "Orders")
+    suppliers = people(data["suppliers"], vouchers, "supplier_id", "supplier_name", "Vouchers")
 
     def moved(row: dict) -> str | None:
         sign = "+" if row["movement_type"] in ("in", "transfer_in") else "-" if row["movement_type"] in ("out", "transfer_out") else ""
@@ -210,40 +246,40 @@ def build_tables(data: dict[str, Any]) -> list[Table]:
             _key("order_no", header="Order no"), _key("order_date", DATE, "Date"), _key("customer_name", header="Customer"),
             _key("status_words", header="Status"), _key("payment_words", header="Payment"),
             _qty("total_quantity_pairs", "Ordered"), _qty("delivered_quantity_pairs", "Delivered"),
-            _qty("remaining_quantity_pairs", "Still to deliver"), _key("total_amount", MONEY, "Total (Ks)"),
-            _key("paid_amount", MONEY, "Received (Ks)"), _key("balance_due", MONEY, "Left to collect (Ks)"),
+            _qty("remaining_quantity_pairs", "Still to deliver"), _key("total_amount", MONEY, "Total (MMK)"),
+            _key("paid_amount", MONEY, "Received (MMK)"), _key("balance_due", MONEY, "Left to collect (MMK)"),
         ], order_rows, "One row per customer order, as the Customers page lists it."),
         Table("Order Lines", [
             Column("Order no", TEXT, lambda r: r["order"]["order_no"]), Column("Customer", TEXT, lambda r: r["order"]["customer_name"]),
             _key("stock_code", header="Stock code"), _key("description", header="Product"), _colors("color_breakdown", "Colors"),
             _qty("quantity_pairs", "Ordered"), _qty("allocated_quantity_pairs", "Allocated"), _qty("delivered_quantity_pairs", "Delivered"),
-            Column("Price per set (Ks)", MONEY, lambda r: _price_per_set(r, "selling_price")),
-            Column("Amount (Ks)", MONEY, lambda r: _line_amount(r, "selling_price")),
+            Column("Price per pair (MMK)", MONEY, lambda r: _price_per_pair(r, "selling_price")),
+            Column("Amount (MMK)", MONEY, lambda r: _line_amount(r, "selling_price")),
         ], order_lines, "The products on each order."),
         Table("Payments Received", [
-            Column("Order no", TEXT, lambda r: r["order"]["order_no"]), Column("Customer", TEXT, lambda r: r["order"]["customer_name"]),
-            _key("paid_on", DATE, "Date"), _key("amount", MONEY, "Received (Ks)"), _key("note"),
+            _key("reference", header="Order or voucher no"), _key("customer_name", header="Customer"),
+            _key("paid_on", DATE, "Date"), _key("amount", MONEY, "Received (MMK)"), _key("note"),
         ], customer_payments, "Money customers paid, one row per payment."),
         Table("Suppliers", [
             _key("name", header="Supplier"), _key("phone"), _key("address"), _key("count", INT, "Vouchers"),
-            _key("total", MONEY, "Total (Ks)"), _key("paid", MONEY, "Paid (Ks)"), _key("balance", MONEY, "Left to pay (Ks)"),
+            _key("total", MONEY, "Total (MMK)"), _key("paid", MONEY, "Paid (MMK)"), _key("balance", MONEY, "Left to pay (MMK)"),
         ], suppliers, "Every supplier, with what you ordered, paid and still owe."),
         Table("Vouchers", [
             _key("voucher_no", header="Voucher no"), _key("voucher_date", DATE, "Date"), _key("supplier_name", header="Supplier"),
             _key("carrier_name", header="Carrier"), _key("stage_words", header="Stage"),
             _qty("total_quantity_pairs", "Ordered"), _qty("received_quantity_pairs", "Counted"), _qty("remaining_quantity_pairs", "Still coming"),
-            _key("total_amount", MONEY, "Total (Ks)"), _key("paid_amount", MONEY, "Paid (Ks)"), _key("balance_due", MONEY, "Left to pay (Ks)"),
+            _key("total_amount", MONEY, "Total (MMK)"), _key("paid_amount", MONEY, "Paid (MMK)"), _key("balance_due", MONEY, "Left to pay (MMK)"),
         ], voucher_rows, "One row per supplier voucher, as the Suppliers page lists it."),
         Table("Voucher Lines", [
             Column("Voucher no", TEXT, lambda r: r["voucher"]["voucher_no"]), Column("Supplier", TEXT, lambda r: r["voucher"]["supplier_name"]),
             _key("stock_code", header="Stock code"), _key("description", header="Product"), _colors("color_breakdown", "Colors"),
             _qty("quantity_pairs", "Ordered"), _qty("received_quantity_pairs", "Counted"), _qty("remaining_quantity_pairs", "Still coming"),
-            Column("Buying price per set (Ks)", MONEY, lambda r: _price_per_set(r, "buying_price")),
-            Column("Amount (Ks)", MONEY, lambda r: _line_amount(r, "buying_price")),
+            Column("Buying price per pair (MMK)", MONEY, lambda r: _price_per_pair(r, "buying_price")),
+            Column("Amount (MMK)", MONEY, lambda r: _line_amount(r, "buying_price")),
         ], voucher_lines, "The products on each voucher."),
         Table("Payments Made", [
             Column("Voucher no", TEXT, lambda r: r["voucher"]["voucher_no"]), Column("Supplier", TEXT, lambda r: r["voucher"]["supplier_name"]),
-            _key("paid_on", DATE, "Date"), _key("amount", MONEY, "Paid (Ks)"), _key("note"),
+            _key("paid_on", DATE, "Date"), _key("amount", MONEY, "Paid (MMK)"), _key("note"),
         ], supplier_payments, "Money paid to suppliers, one row per payment."),
         Table("Shipments", [
             _key("shipment_no", header="Shipment no"), _key("voucher_no", header="Voucher no"), _key("supplier_name", header="Supplier"),
@@ -251,11 +287,11 @@ def build_tables(data: dict[str, Any]) -> list[Table]:
             _key("sent_on", DATE, "Sent on"), _key("status_words", header="Status"), _key("total_packages", INT, "Packages"),
             _key("final_received_packages", INT, "Packages arrived"), _key("final_remaining", INT, "Packages still on the way"),
         ], shipment_rows, "What the carriers are bringing from suppliers to your gates."),
-        Table("Transportation Costs", [
+        Table("Transport Costs", [
             Column("Voucher no", TEXT, lambda r: r["receiving"]["voucher_no"]), Column("Shipment no", TEXT, lambda r: r["receiving"]["shipment_no"]),
             Column("Supplier", TEXT, lambda r: r["receiving"]["supplier_name"]),
             _key("cost_date", DATE, "Date"), _key("stage"), _key("carrier"), _key("kind", header="Kind"),
-            _key("amount", MONEY, "Cost (Ks)"), _key("note"),
+            _key("amount", MONEY, "Cost (MMK)"), _key("note"),
         ], costs, "What it cost to get products in: carrier fee, porters, gate handling."),
         Table("Products", [
             _key("stock_code", header="Stock code"), _key("description", header="Product"), _group(),
@@ -292,7 +328,7 @@ def _readme_rows(tables: list[Table], exported_at: datetime, scope: str) -> list
         ["How to read it"],
         ["The sheets are named after the screens and use the screens' own words."],
         ["Quantities are written the way the screens write them: whole sets with any leftover pairs (6 pairs make 1 set)."],
-        ["Money is in Myanmar Kyat (Ks). Prices are per set, and the Amount column already does the maths."],
+        ["Money is in Myanmar Kyat (MMK). Prices are per pair, and the Amount column already does the maths."],
         ["Order and voucher totals sit only on the Orders and Vouchers sheets, never repeated on the line sheets, so sums never double-count."],
         ["Status columns say what the app says: Ready to deliver, On the way, At receiving gate and so on."],
         [], ["Sheet", "Rows", "What is in it"],

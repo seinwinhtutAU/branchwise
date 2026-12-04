@@ -34,10 +34,10 @@ import {
 import { AlertFacts } from "@renderer/components/features/dashboard/shared";
 import {
   SEVERITY_META,
-  dashboardUrl,
+  decisionsUrl,
   type AlertSeverity,
+  type DashboardDecisionsData,
   type HealthAlert,
-  type OverviewData,
 } from "@renderer/components/features/dashboard/helpers";
 import type {
   PendingImport,
@@ -678,12 +678,13 @@ export function BusinessAlertsPage({
       ? [profile.branch_id]
       : [];
   const urls = branchIds.map((id) =>
-    // Same URL the nav badge in App.tsx requests, so the badge and this page share one
-    // cached response. No period control: the alerts don't depend on one.
-    dashboardUrl("overview", id, { period: "30d", dateFrom: "", dateTo: "" }),
+    // Shares the lightweight cached decisions response with Summary's DecisionsCard.
+    decisionsUrl(id),
   );
   const { data, isLoading, isRefreshing, failedCount, reload } =
-    useUrlQueries<OverviewData>(urls, session, "alerts");
+    useUrlQueries<DashboardDecisionsData>(urls, session, "alerts", {
+      maxConcurrent: 3,
+    });
 
   const branches = Object.values(data);
   const showBranch = branches.length > 1;

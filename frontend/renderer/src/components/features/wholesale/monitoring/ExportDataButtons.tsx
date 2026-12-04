@@ -1,8 +1,10 @@
+import { scopeWholesaleUrl } from "@renderer/lib/auth";
 import { useState } from "react";
 import { apiBaseUrl, type Session } from "@renderer/lib/auth";
 import { useToast } from "@renderer/lib/useToast";
 import { Button } from "@renderer/components/ui/Button";
 import { DownloadIcon } from "@renderer/components/ui/icons";
+import { describeDetail } from "../shared/apiClient";
 
 type ExportFormat = "xlsx" | "csv";
 
@@ -15,7 +17,7 @@ const FORMATS: { id: ExportFormat; label: string; title: string }[] = [
   {
     id: "csv",
     label: "CSV files",
-    title: "A zip of plain CSV files, one per sheet, for pandas, R or Power BI",
+    title: "A zip of plain CSV files, one per sheet",
   },
 ];
 
@@ -36,14 +38,14 @@ export function ExportDataButtons({
     showToast("info", "Preparing export file, please wait a moment...");
     try {
       const response = await fetch(
-        `${apiBaseUrl}/api/wholesale/export?format=${format}`,
+        scopeWholesaleUrl(`${apiBaseUrl}/api/wholesale/export?format=${format}`, session),
         { headers: { Authorization: `Bearer ${session.access_token}` } },
       );
       if (!response.ok) {
         const body = await response.json().catch(() => null);
         showToast(
           "error",
-          body?.detail ?? "Could not prepare export. Please try again.",
+          describeDetail(body?.detail, "Could not prepare export. Please try again."),
         );
         return;
       }

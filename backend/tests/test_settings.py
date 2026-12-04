@@ -32,7 +32,6 @@ DEFAULT_SETTINGS_RESPONSE = {
         "data_quality": 0.10,
     },
     "today_exchange_rates": {},
-    "wholesale_profit": {"kind": "percent", "value": 20},
     "purchasing_buffer_months": {
         "a": 3.0,
         "b": 2.5,
@@ -224,6 +223,37 @@ def test_development_can_set_today_exchange_rates(authed_client: TestClient, db_
     assert get_response.json()["today_exchange_rates"] == {"THB": "120.5"}
 
 
+def test_wholesale_can_set_today_exchange_rates_but_not_other_settings(
+    authed_client: TestClient, db_session: Session
+):
+    _make_user(db_session, role=UserRole.WHOLESALE)
+
+    rate_response = authed_client.put(
+        "/api/settings/today-exchange-rates",
+        json={"today_exchange_rates": {"THB": "133.5"}},
+    )
+    assert rate_response.status_code == 200
+    assert rate_response.json()["today_exchange_rates"] == {"THB": "133.5"}
+
+    assert (
+        authed_client.put("/api/settings", json={"theme": "dark"}).status_code
+        == 403
+    )
+
+
+def test_retail_cannot_set_today_exchange_rates(
+    authed_client: TestClient, db_session: Session
+):
+    _make_user(db_session, role=UserRole.RETAIL)
+    assert (
+        authed_client.put(
+            "/api/settings/today-exchange-rates",
+            json={"today_exchange_rates": {"THB": "133.5"}},
+        ).status_code
+        == 403
+    )
+
+
 def test_today_exchange_rates_rejects_mmk_and_unsupported_currencies(
     authed_client: TestClient, db_session: Session
 ):
@@ -295,15 +325,3 @@ def test_invalid_cutoff_time_is_rejected(
     # Invalid format
     response = authed_client.put("/api/settings", json={"daily_check_cutoff_time": "8pm"})
     assert response.status_code == 422
-
-
-def test_the_wholesale_profit_can_be_a_percentage_or_an_amount_but_not_a_hundred_percent(
-    authed_client: TestClient, db_session: Session
-):
-    _make_user(db_session, role=UserRole.DEVELOPMENT)
-
-    amount = authed_client.put("/api/settings", json={"wholesale_profit": {"kind": "amount", "value": 3000}})
-    assert amount.status_code == 200 and amount.json()["wholesale_profit"] == {"kind": "amount", "value": 3000}
-
-    assert authed_client.put("/api/settings", json={"wholesale_profit": {"kind": "percent", "value": 100}}).status_code == 422
-    assert authed_client.put("/api/settings", json={"wholesale_profit": {"kind": "percent", "value": -1}}).status_code == 422

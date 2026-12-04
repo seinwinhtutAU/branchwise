@@ -1,7 +1,7 @@
 """Wholesale numbers laid out as rows, for the assistant's ad-hoc queries.
 
-Wholesale amounts and statuses are worked out in Python (quantities are stored in pairs, a price is
-quoted per pair, set or dozen, an order's status comes from what was set aside and delivered, a
+Wholesale amounts and statuses are worked out in Python (quantities are stored in pairs, prices are
+always per pair, an order's status comes from what was set aside and delivered, a
 voucher's received quantity from opened receiving packages, stock from five sources). Writing the same
 rules again in SQL would give figures that disagree with the screens. So each view here is built from the
 **same functions the screens call**, and handed to the query as data: the SQL the assistant writes
@@ -25,19 +25,18 @@ from app.wholesale.services.inventory import (
     outgoing_movements,
 )
 from app.wholesale.services.orders import list_orders
+from app.wholesale.services.master_data import stock_code_identity_map
 from app.wholesale.services.stock_records import stock_records
 from app.wholesale.services.stock_transfers import pending_move_pairs_by_voucher
 from app.wholesale.services.supplier_vouchers_service import (
     list_vouchers,
+    list_customer_payments,
     received_pairs_by_voucher_no,
     received_pairs_by_voucher_stock,
 )
 from app.wholesale.services.units import PAIRS_PER, priced_amount
 
 PAIRS_PER_SET = PAIRS_PER[WholesaleUnit.SET]
-DEFAULT_CONVERSIONS = {entry.value: pairs for entry, pairs in PAIRS_PER.items()}
-
-
 def sets(pairs: int | float | None) -> float:
     return round((pairs or 0) / PAIRS_PER_SET, 2)
 
@@ -48,11 +47,6 @@ def _day(value: date | None) -> str | None:
 
 def _month(value: date | None) -> str | None:
     return value.strftime("%Y-%m") if value else None
-
-
-def _price_per_set(unit: str, price: float, conversions: dict | None) -> float:
-    rates = conversions or DEFAULT_CONVERSIONS
-    return round(price / rates[unit] * rates.get("set", PAIRS_PER_SET), 2)
 
 
 def _line_amount(line: dict, price_key: str) -> float:
@@ -72,17 +66,21 @@ def _orders(db: Session, branch_id: str | None) -> list[dict]:
     """What GET /api/wholesale/orders returns (before paging): one dict per order."""
     orders = list_orders(db, branch_id)
     ids = [order.id for order in orders]
-    delivered = delivered_pairs_by_order(db, ids, branch_id)
-    colors = delivered_color_pairs_by_orders(db, ids, branch_id)
-    return [_order_dict(o, delivered.get(o.id), colors.get(o.id, {})) for o in orders]
+    code_map = stock_code_identity_map(db)
+    delivered = delivered_pairs_by_order(db, ids, branch_id, code_map=code_map)
+    colors = delivered_color_pairs_by_orders(db, ids, branch_id, code_map=code_map)
+    return [_order_dict(o, delivered.get(o.id), colors.get(o.id, {}), code_map=code_map) for o in orders]
 
 
 def _vouchers(db: Session, branch_id: str | None) -> list[dict]:
     """What GET /api/wholesale/supplier-vouchers returns (before paging)."""
     vouchers = list_vouchers(db, branch_id)
     numbers = [v.voucher_no for v in vouchers]
+    code_map = stock_code_identity_map(db)
     received = received_pairs_by_voucher_no(db, numbers, branch_id)
-    received_by_stock = received_pairs_by_voucher_stock(db, numbers, branch_id)
+    received_by_stock = received_pairs_by_voucher_stock(
+        db, numbers, branch_id, code_map=code_map
+    )
     pending = pending_move_pairs_by_voucher(db, vouchers)
     shipment_numbers: set[str] = set()
     receiving_numbers: set[str] = set()
@@ -134,7 +132,7 @@ def w_order_lines(db: Session, branch_id: str | None) -> list[tuple]:
             o["order_status"], line["stock_code"], line["description"], line["product_group"],
             line["supplier_name"], line["unit"], sets(line["quantity_pairs"]),
             sets(line["delivered_quantity_pairs"]), sets(line["remaining_quantity_pairs"]),
-            _price_per_set(line["unit"], line["selling_price"], line["unit_conversions"]),
+            round(line["selling_price"], 2),
             _line_amount(line, "selling_price"), line["currency_code"],
         )
         for o in _orders(db, branch_id)
@@ -171,7 +169,7 @@ def w_voucher_lines(db: Session, branch_id: str | None) -> list[tuple]:
             v["voucher_no"], _day(v["voucher_date"]), _month(v["voucher_date"]), v["supplier_name"],
             line["stock_code"], line["description"], line["product_group"], line["unit"],
             sets(line["quantity_pairs"]), sets(line["received_quantity_pairs"]),
-            _price_per_set(line["unit"], line["buying_price"], line["unit_conversions"]),
+            round(line["buying_price"], 2),
             _line_amount(line, "buying_price"), line["currency_code"],
         )
         for v in _vouchers(db, branch_id)
@@ -180,6 +178,7 @@ def w_voucher_lines(db: Session, branch_id: str | None) -> list[tuple]:
 
 
 def w_payments(db: Session, branch_id: str | None) -> list[tuple]:
+    vouchers = _vouchers(db, branch_id)
     rows = [
         (
             _day(p["paid_on"]), _month(p["paid_on"]), "customer", o["order_no"], o["customer_name"],
@@ -193,8 +192,17 @@ def w_payments(db: Session, branch_id: str | None) -> list[tuple]:
             _day(p["paid_on"]), _month(p["paid_on"]), "supplier", v["voucher_no"], v["supplier_name"],
             round(p["amount"], 2),
         )
-        for v in _vouchers(db, branch_id)
+        for v in vouchers
         for p in v["payment"]["payments"]
+        if p.get("direction") != "customer"
+    ]
+    voucher_numbers = {voucher["voucher_id"]: voucher["voucher_no"] for voucher in vouchers}
+    rows += [
+        (
+            _day(p.paid_on), _month(p.paid_on), "customer", voucher_numbers.get(p.voucher_id),
+            p.customer_name, round(float(p.amount), 2),
+        )
+        for p in list_customer_payments(db, branch_id)
     ]
     return sorted(rows, key=lambda row: row[0] or "", reverse=True)
 

@@ -13,7 +13,6 @@
 // instant before DeliveryPage's own fetch resolves and replaces it with the real rows;
 // it is not what anyone edits any more.
 
-import {} from "../shared/shared";
 import { toPairs, type Unit } from "../shared/units";
 
 export type ShipmentStatus =
@@ -65,6 +64,7 @@ export interface Shipment {
   shipment_no: string;
   /** Which supplier voucher is travelling as this shipment. */
   voucher_no: string;
+  supplier_id?: string | null;
   supplier_name: string;
   carrier_name: string;
   sent_on: string;

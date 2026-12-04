@@ -14,10 +14,17 @@ import {
   type SupplierFilterState,
 } from "./filterTypes";
 import {
+  matchesCustomerFilter,
   matchesCustomerOrderFilter,
+  matchesCustomerSearch,
+  matchingStockCodesForCustomer,
   matchesProductFilter,
   matchesSupplierVoucherFilter,
+  matchesSupplierSearch,
+  matchingStockCodesForSupplier,
 } from "./filterPredicates";
+import type { CustomerListItem } from "../../customers/CustomerPage";
+import type { SupplierListItem } from "../../suppliers/SupplierPage";
 
 function makeOrder(overrides: Partial<CustomerOrder>): CustomerOrder {
   return {
@@ -89,10 +96,10 @@ describe("Dashboard Preset Conversions", () => {
     expect(filter.paymentStatus).toEqual(["not_paid"]);
   });
 
-  it("converts customer unpaid dashboard drilldown to Not paid payment", () => {
+  it("converts customer unpaid dashboard drilldown to unpaid and partly paid", () => {
     const filter = dashboardToCustomerFilter("unpaid");
     expect(filter.orderStatus).toEqual([]);
-    expect(filter.paymentStatus).toEqual(["not_paid"]);
+    expect(filter.paymentStatus).toEqual(["not_paid", "partly_paid"]);
   });
 
   it("converts customer ready orders dashboard drilldown to Ready to deliver", () => {
@@ -101,10 +108,10 @@ describe("Dashboard Preset Conversions", () => {
     expect(filter.paymentStatus).toEqual([]);
   });
 
-  it("converts supplier unpaid dashboard drilldown to Not paid payment", () => {
+  it("converts supplier unpaid dashboard drilldown to unpaid and partly paid", () => {
     const filter = dashboardToSupplierFilter("unpaid");
     expect(filter.voucherStatus).toEqual([]);
-    expect(filter.paymentStatus).toEqual(["not_paid"]);
+    expect(filter.paymentStatus).toEqual(["not_paid", "partly_paid"]);
   });
 
   it("converts product stock board stages to product filter presets", () => {
@@ -502,6 +509,192 @@ describe("Product Filter Predicates", () => {
 
     expect(matchesProductFilter(allocatedInWarehouse, filter)).toBe(true);
     expect(matchesProductFilter(unallocatedInWarehouse, filter)).toBe(false);
+  });
+});
+
+describe("Customer Directory Search by Info and Stock Code", () => {
+  const customer: CustomerListItem = {
+    id: "c-1",
+    name: "Daw Mya",
+    phone: "09987654321",
+    address: "Mandalay 78th St",
+    active: true,
+    totalOrders: 1,
+    totalSpent: 100000,
+    balanceDue: 0,
+    hasPaymentDue: false,
+    hasOpenBalance: false,
+  };
+
+  const orderWithShoes = makeOrder({
+    customer_name: "Daw Mya",
+    lines: [
+      {
+        order_line_id: "line-1",
+        stock_code: "NK-AIR-90",
+        display_stock_code: "NK-90-WHITE",
+        description: "Nike Air 90 White",
+        product_group: "man",
+        color_breakdown: "wht10",
+        unit: "pair",
+        quantity_pairs: 10,
+        delivered_quantity_pairs: 0,
+        selling_price: 50000,
+        supplier_name: "Test Supplier",
+      },
+    ],
+  });
+
+  it("matches customer by name (case-insensitive)", () => {
+    expect(matchesCustomerSearch(customer, [orderWithShoes], "daw")).toBe(true);
+    expect(matchesCustomerSearch(customer, [orderWithShoes], "MYA")).toBe(true);
+  });
+
+  it("matches customer by phone or address", () => {
+    expect(matchesCustomerSearch(customer, [orderWithShoes], "09987")).toBe(true);
+    expect(matchesCustomerSearch(customer, [orderWithShoes], "Mandalay")).toBe(true);
+  });
+
+  it("matches customer by canonical stock code", () => {
+    expect(matchesCustomerSearch(customer, [orderWithShoes], "NK-AIR")).toBe(true);
+    expect(matchesCustomerSearch(customer, [orderWithShoes], "air-90")).toBe(true);
+  });
+
+  it("matches customer by display stock code", () => {
+    expect(matchesCustomerSearch(customer, [orderWithShoes], "NK-90-WHITE")).toBe(true);
+    expect(matchesCustomerSearch(customer, [orderWithShoes], "white")).toBe(true);
+  });
+
+  it("matches customer by product description", () => {
+    expect(matchesCustomerSearch(customer, [orderWithShoes], "Nike Air 90")).toBe(true);
+  });
+
+  it("returns false when query does not match info or stock code", () => {
+    expect(matchesCustomerSearch(customer, [orderWithShoes], "ADIDAS-SUPERSTAR")).toBe(false);
+  });
+
+  it("returns matching stock codes for display", () => {
+    const codes = matchingStockCodesForCustomer([orderWithShoes], "air");
+    expect(codes).toEqual(["NK-90-WHITE"]);
+  });
+});
+
+describe("Supplier Directory Search by Info and Stock Code", () => {
+  const supplier: SupplierListItem = {
+    id: "s-1",
+    name: "Golden Factory",
+    phone: "0911223344",
+    address: "Hlaing Tharyar Industrial Zone",
+    active: true,
+    totalVouchers: 1,
+    totalPurchased: 200000,
+    balanceOwed: 50000,
+    hasPaymentDue: true,
+    hasOpenBalance: true,
+  };
+
+  const voucherWithBoots = makeVoucher({
+    supplier_name: "Golden Factory",
+    lines: [
+      {
+        voucher_line_id: "vline-1",
+        stock_code: "BOOT-LEATHER-01",
+        display_stock_code: "BT-LTR-BROWN",
+        description: "Handmade Brown Leather Boots",
+        product_group: "man",
+        color_breakdown: "brn20",
+        unit: "pair",
+        quantity_pairs: 20,
+        buying_price: 30000,
+      },
+    ],
+  });
+
+  it("matches supplier by name (case-insensitive)", () => {
+    expect(matchesSupplierSearch(supplier, [voucherWithBoots], "golden")).toBe(true);
+    expect(matchesSupplierSearch(supplier, [voucherWithBoots], "FACTORY")).toBe(true);
+  });
+
+  it("matches supplier by phone or address", () => {
+    expect(matchesSupplierSearch(supplier, [voucherWithBoots], "091122")).toBe(true);
+    expect(matchesSupplierSearch(supplier, [voucherWithBoots], "Hlaing Tharyar")).toBe(true);
+  });
+
+  it("matches supplier by canonical stock code", () => {
+    expect(matchesSupplierSearch(supplier, [voucherWithBoots], "BOOT-LEATHER")).toBe(true);
+    expect(matchesSupplierSearch(supplier, [voucherWithBoots], "leather-01")).toBe(true);
+  });
+
+  it("matches supplier by display stock code", () => {
+    expect(matchesSupplierSearch(supplier, [voucherWithBoots], "BT-LTR-BROWN")).toBe(true);
+  });
+
+  it("matches supplier by product description", () => {
+    expect(matchesSupplierSearch(supplier, [voucherWithBoots], "Handmade Brown")).toBe(true);
+  });
+
+  it("returns false when query does not match supplier info or stock code", () => {
+    expect(matchesSupplierSearch(supplier, [voucherWithBoots], "SANDAL-SLIPPER")).toBe(false);
+  });
+
+  it("returns matching stock codes for display", () => {
+    const codes = matchingStockCodesForSupplier([voucherWithBoots], "boot");
+    expect(codes).toEqual(["BT-LTR-BROWN"]);
+  });
+});
+
+describe("Phase 1 Filter Predicate Regression Checks", () => {
+  it("does not match ready_to_deliver on partly_delivered order when ready_to_deliver_pairs is 0", () => {
+    const partialOrder = makeOrder({
+      order_status: "partly_delivered",
+      lines: [
+        {
+          order_line_id: "l1",
+          supplier_name: "Sup",
+          stock_code: "A100",
+          description: "Shoe",
+          product_group: "man",
+          color_breakdown: "black12p",
+          unit: "set",
+          quantity_pairs: 12,
+          selling_price: 10000,
+          allocated_quantity_pairs: 6,
+          delivered_quantity_pairs: 6,
+        },
+      ],
+    });
+    expect(
+      matchesCustomerOrderFilter(partialOrder, {
+        orderStatus: ["ready_to_deliver"],
+        paymentStatus: [],
+      }),
+    ).toBe(false);
+  });
+
+  it("matches renamed customer and supplier by id even when order/voucher names differ", () => {
+    const customer: CustomerListItem = {
+      id: "cust-1",
+      name: "Renamed Customer Co",
+      phone: "",
+      address: "",
+      active: true,
+      totalOrders: 1,
+      totalSpent: 10000,
+      balanceDue: 10000,
+      hasPaymentDue: false,
+      hasOpenBalance: true,
+    };
+    const oldNamedOrder = makeOrder({
+      customer_id: "cust-1",
+      customer_name: "Old Customer Name",
+      order_status: "waiting_for_stock",
+    });
+    expect(
+      matchesCustomerFilter(customer, [oldNamedOrder], {
+        orderStatus: ["waiting_for_stock"],
+        paymentStatus: [],
+      }),
+    ).toBe(true);
   });
 });
 

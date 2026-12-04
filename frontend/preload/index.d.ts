@@ -17,6 +17,12 @@ export interface BranchWiseApi {
     message?: string;
   }>;
   restartAndInstall: () => void;
+  savePdf: (defaultFilename?: string) => Promise<{
+    success: boolean;
+    filePath?: string;
+    cancelled?: boolean;
+    error?: string;
+  }>;
 }
 
 declare global {

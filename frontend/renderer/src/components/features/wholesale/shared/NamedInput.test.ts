@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { limitSuggestions, orderSuggestions } from "./NamedInput";
+import { limitSuggestions, orderSuggestions } from "./namedInputHelpers";
 
 describe("limitSuggestions", () => {
   it("shows only warehouses in the destination picker", () => {

@@ -295,7 +295,7 @@ def test_price_history_keeps_units_and_the_buying_price_is_per_pair(db_session: 
 
     assert history["a-unit"][0][3] == WholesaleUnit.DOZEN
     assert history["a-unit"][0][4] == "Factory"
-    assert _buying_price(history, "A-UNIT", date(2026, 9, 7)) == 1_000
+    assert _buying_price(history, "A-UNIT", date(2026, 9, 7)) == 12_000
 
 
 def _wholesale_user(db_session: Session) -> Branch:
@@ -1123,19 +1123,18 @@ def _profit(db: Session, branch_id: str) -> dict:
 
 
 def test_profit_matches_delivered_revenue_to_voucher_product_and_transport_cost(
-    db_session: Session, monkeypatch
+    db_session: Session,
 ) -> None:
+    from app.wholesale.models.entities import ReceivingCost
+
     branch = _branch(db_session)
     voucher = _voucher(db_session, branch.id, "Golden Factory", date(2026, 9, 2), price=60.0)  # 20 pairs = 1200
     order = _order(db_session, branch.id, "O-1", date(2026, 9, 2), pairs=20)  # sells at 100 a pair
     _delivery(db_session, branch.id, order, 10, date(2026, 9, 3))
     # Customer payment is deliberately on another day: it is cash collection, not profit.
     _pay(db_session, branch.id, order, 2000, date(2026, 9, 4))
+    db_session.add(ReceivingCost(voucher_id=voucher.id, amount=300, cost_date=date(2026, 9, 2)))
     db_session.commit()
-    monkeypatch.setattr(
-        "app.wholesale.services.dashboard._transportation_by_voucher",
-        lambda *args: {voucher.voucher_no: 300.0},
-    )
 
     got = _profit(db_session, branch.id)
 
@@ -1234,3 +1233,39 @@ def test_a_supplier_discount_lowers_the_product_cost_of_delivered_goods(db_sessi
 
     assert round(got["product_cost"], 2) == 540  # 10 delivered pairs at 54, not 60
     assert round(got["gross_profit"]["value"], 2) == 460
+
+
+def test_spot_sale_included_in_revenue_dashboard(db_session: Session) -> None:
+    from app.wholesale.services.dashboard import revenue_dashboard
+
+    branch = _branch(db_session)
+    voucher = _voucher(db_session, branch.id, "Golden Factory", date(2026, 9, 1), price=50.0)
+    db_session.add(
+        WholesaleStockMovement(
+            branch_id=branch.id,
+            order_id=None,
+            voucher_line_id=None,
+            source_voucher_line_id=voucher.lines[0].id,
+            stock_source_type="unassigned_spot",
+            customer_name="Spot Buyer",
+            stock_code="S100",
+            description="Sandal",
+            product_group=ProductGroup.LADY,
+            color_breakdown="black10p",
+            unit=WholesaleUnit.PAIR,
+            unit_conversions={"pair": 1, "set": 6, "dozen": 12},
+            quantity_pairs=10,
+            selling_price=120.0,
+            location="Warehouse",
+            delivered_on=date(2026, 9, 3),
+            recorded_by_user_id="test-user-id",
+        )
+    )
+    db_session.commit()
+
+    rev = revenue_dashboard(db_session, branch.id, _window())
+    assert rev["delivered_revenue"]["value"] == 1200.0
+    assert rev["sales"]["value"] == 1200.0
+    assert rev["top_customers"][0]["name"] == "Spot Buyer"
+    assert rev["top_customers"][0]["revenue"] == 1200.0
+

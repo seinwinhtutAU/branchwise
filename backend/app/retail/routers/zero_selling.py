@@ -92,6 +92,7 @@ def list_zero_selling_records(
 def list_conversion_rates(
     date_from: date | None = Query(None),
     date_to: date | None = Query(None),
+    search: str | None = Query(None, description="Matches branch name"),
     branch: str | None = Query(None, description="Branch name"),
     page: int = Query(1, ge=1),
     page_size: int = Query(PAGE_SIZE, ge=1, le=500),
@@ -99,7 +100,7 @@ def list_conversion_rates(
     user: User = Depends(get_current_app_user),
     db: Session = Depends(get_db),
 ) -> dict:
-    grouped = _filter_records(
+    base_grouped = _filter_records(
         db.query(
             ZeroSellingRecord.sale_date,
             ZeroSellingRecord.branch_id,
@@ -110,16 +111,35 @@ def list_conversion_rates(
         branch,
         date_from,
         date_to,
-    ).group_by(ZeroSellingRecord.sale_date, ZeroSellingRecord.branch_id, ZeroSellingRecord.branch)
-    zero_rows = grouped.all()
+    )
+    if search and search.strip():
+        base_grouped = base_grouped.filter(
+            ZeroSellingRecord.branch.ilike(f"%{search.strip()}%")
+        )
+    grouped = base_grouped.group_by(
+        ZeroSellingRecord.sale_date, ZeroSellingRecord.branch_id, ZeroSellingRecord.branch
+    ).order_by(ZeroSellingRecord.sale_date.desc(), ZeroSellingRecord.branch.desc())
+
+    if export:
+        zero_rows = grouped.all()
+        total = len(zero_rows)
+    else:
+        total = db.query(func.count()).select_from(grouped.subquery()).scalar() or 0
+        zero_rows = grouped.offset((page - 1) * page_size).limit(page_size).all()
+
     branch_ids = {row.branch_id for row in zero_rows if row.branch_id is not None}
+    page_dates = [row.sale_date for row in zero_rows if row.sale_date is not None]
     sales_counts: dict[tuple[date, str], int] = {}
-    if branch_ids:
+    if branch_ids and page_dates:
         sales_query = db.query(
             Sale.sale_date,
             Sale.branch_id,
             func.count(Sale.id).label("sales_slips"),
-        ).filter(Sale.branch_id.in_(branch_ids))
+        ).filter(
+            Sale.branch_id.in_(branch_ids),
+            Sale.sale_date >= min(page_dates),
+            Sale.sale_date <= max(page_dates),
+        )
         if date_from:
             sales_query = sales_query.filter(Sale.sale_date >= date_from)
         if date_to:
@@ -143,9 +163,4 @@ def list_conversion_rates(
                 "ConversionRate": round((sales_slips / denominator) * 100, 2) if denominator else None,
             }
         )
-    rows.sort(key=lambda row: (row["Date"], row["Branch"]), reverse=True)
-    total = len(rows)
-    if not export:
-        start = (page - 1) * page_size
-        rows = rows[start : start + page_size]
     return {"rows": rows, "total": total}

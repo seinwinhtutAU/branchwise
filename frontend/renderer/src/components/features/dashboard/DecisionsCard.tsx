@@ -2,7 +2,11 @@ import type { Session } from "@renderer/lib/auth";
 import { useUrlQuery } from "@renderer/lib/queryClient";
 import { Skeleton } from "@renderer/components/ui/Skeleton";
 import { cn } from "@renderer/lib/utils";
-import { dashboardUrl, type HealthAlert, type OverviewData } from "./helpers";
+import {
+  decisionsUrl,
+  type DashboardDecisionsData,
+  type HealthAlert,
+} from "./helpers";
 
 // How many decisions the Summary shows. The full list lives on Business Alerts; this is
 // the few worth seeing before anything else.
@@ -17,8 +21,9 @@ const MAX_DECISIONS = 3;
  * are heads-up notes — and data-quality alerts are left out, since fixing a file is
  * housekeeping rather than a business decision. Each card is just the alert's title and
  * what to do about it — the longer explanation is one click away on Business Alerts, and
- * no colour bar: the list is already only the ones that matter. It reads the same 30-day Overview request
- * the Business Alerts page makes, so opening one after the other costs no extra fetch.
+ * no colour bar: the list is already only the ones that matter. It reads the same lightweight
+ * Decisions/Alerts endpoint the Business Alerts page uses, so opening one after the other
+ * costs no extra fetch.
  */
 export function DecisionsCard({
   session,
@@ -29,8 +34,8 @@ export function DecisionsCard({
   branchId: string;
   onViewAlerts?: () => void;
 }): React.JSX.Element {
-  const { data, failed } = useUrlQuery<OverviewData>(
-    dashboardUrl("overview", branchId, { period: "30d", dateFrom: "", dateTo: "" }),
+  const { data, failed } = useUrlQuery<DashboardDecisionsData>(
+    decisionsUrl(branchId),
     session,
     "Business alerts",
   );

@@ -1,3 +1,4 @@
+import { scopeWholesaleUrl } from "@renderer/lib/auth";
 // The one write helper every wholesale-domain api file (shipmentsApi.ts, receivingsApi.ts,
 // customerOrdersApi.ts, ...) funnels through. A write here is never retried automatically
 // — lib/network.ts only retries reads, since a write that timed out may already have been
@@ -9,13 +10,49 @@
 
 import { apiBaseUrl, type Session } from "@renderer/lib/auth";
 import { RequestTimeoutError } from "@renderer/lib/network";
-import { invalidateEverything } from "@renderer/lib/queryClient";
+import { invalidateOfflineReadPrefix } from "@renderer/lib/offlineReadCache";
+import { fetchJson } from "@renderer/lib/queryClient";
+import { notifyWholesaleLocalWrite } from "./useWholesaleDataWatch";
 
-export class WholesaleApiError extends Error {}
+export async function fetchAllPages<T>(
+  baseUrl: string,
+  session: Session,
+  pageSize = 2000,
+): Promise<T[]> {
+  const results: T[] = [];
+  const sep = baseUrl.includes("?") ? "&" : "?";
+  for (let page = 1; page <= 50; page++) {
+    const batch = await fetchJson<T[]>(
+      `${baseUrl}${sep}page=${page}&page_size=${pageSize}`,
+      session,
+    );
+    results.push(...batch);
+    if (batch.length < pageSize) {
+      break;
+    }
+  }
+  return results;
+}
+
+export class WholesaleApiError extends Error {
+  constructor(message: string, readonly status?: number) {
+    super(message);
+  }
+}
 
 export function humanizeDetail(text: string): string {
   if (/^Action '.*' is not allowed/i.test(text)) {
     return "This action is not available in the current status. Please refresh the page.";
+  }
+  // Preserve messages that already have explicit resolution guidance
+  if (/Resolution:/i.test(text)) {
+    return text;
+  }
+  if (/Payment cannot exceed the (?:order|voucher) balance/i.test(text)) {
+    return `${text}. Resolution: Enter an amount equal to or less than what is left to pay or collect.`;
+  }
+  if (/Paid pairs cannot exceed delivered pairs/i.test(text)) {
+    return `${text} Resolution: Enter a quantity equal to or less than the delivered pairs, or record additional deliveries first.`;
   }
   if (/The route goes round in a circle/i.test(text)) {
     return "The route cannot loop back to an earlier stop.";
@@ -28,6 +65,9 @@ export function humanizeDetail(text: string): string {
   }
   if (/month must be YYYY-MM/i.test(text)) {
     return "Month must be in YYYY-MM format (e.g. 2026-10).";
+  }
+  if (/This account cannot use the wholesale workspace/i.test(text)) {
+    return "Your account does not have access to the wholesale workspace.";
   }
   if (/This account cannot use the retail workspace/i.test(text)) {
     return "Your account does not have access to the retail workspace.";
@@ -48,7 +88,7 @@ export function humanStatusFallback(status: number): string {
   if (status === 404) return "The requested record was not found.";
   if (status === 409) return "This record was updated by someone else. Please refresh the page to see the latest version.";
   if (status >= 500) return "The system encountered an error. Please try again or contact support.";
-  return `Request could not be completed (${status}).`;
+  return "Request could not be completed. Please check your entries and try again.";
 }
 
 /** FastAPI's `detail` is a sentence for a rule the server checked itself, but a list of
@@ -85,17 +125,30 @@ export function describeDetail(detail: unknown, fallback: string): string {
 export async function request<T>(
   session: Session,
   path: string,
-  init: { method: "POST" | "PATCH" | "PUT" | "DELETE"; body?: unknown },
+  init: {
+    method: "POST" | "PATCH" | "PUT" | "DELETE";
+    body?: unknown;
+    skipInvalidate?: boolean;
+  },
 ): Promise<T> {
   let response: Response;
+  const isFormData = typeof FormData !== "undefined" && init.body instanceof FormData;
+  const headers: Record<string, string> = {
+    Authorization: `Bearer ${session.access_token}`,
+  };
+  if (!isFormData) {
+    headers["Content-Type"] = "application/json";
+  }
+
   try {
-    response = await fetch(`${apiBaseUrl}${path}`, {
+    response = await fetch(scopeWholesaleUrl(`${apiBaseUrl}${path}`, session), {
       method: init.method,
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${session.access_token}`,
-      },
-      body: init.body === undefined ? undefined : JSON.stringify(init.body),
+      headers,
+      body: isFormData
+        ? (init.body as FormData)
+        : init.body === undefined
+          ? undefined
+          : JSON.stringify(init.body),
     });
   } catch (error) {
     if (error instanceof RequestTimeoutError) {
@@ -109,7 +162,10 @@ export async function request<T>(
   }
 
   if (response.status === 204) {
-    invalidateEverything();
+    if (!init.skipInvalidate) {
+      void invalidateOfflineReadPrefix("/api/wholesale");
+      notifyWholesaleLocalWrite();
+    }
     return undefined as T;
   }
 
@@ -117,10 +173,13 @@ export async function request<T>(
   if (!response.ok) {
     const fallback = humanStatusFallback(response.status);
     throw new WholesaleApiError(
-      describeDetail(body?.detail, fallback),
+      describeDetail(body?.detail, fallback), response.status,
     );
   }
 
-  invalidateEverything();
+  if (!init.skipInvalidate) {
+    void invalidateOfflineReadPrefix("/api/wholesale");
+    notifyWholesaleLocalWrite();
+  }
   return body as T;
 }

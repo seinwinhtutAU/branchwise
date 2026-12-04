@@ -45,7 +45,7 @@ class ShipmentStopIn(BaseModel):
     def package_change_is_complete(self):
         if (self.package_change_kind is None) != (self.packages_after_change is None):
             raise ValueError(
-                "package_change_kind and packages_after_change must be set together"
+                "Choose split or combine and enter the resulting package count together."
             )
         return self
 
@@ -80,6 +80,7 @@ class ShipmentUpdate(BaseModel):
     places sent with an existing key are updated in place, new keys are added, and places
     left out are removed (refused while a receiving counted there)."""
 
+    version_id: int | None = None
     voucher_no: str | None = Field(default=None, min_length=1, max_length=30)
     supplier_name: str | None = Field(default=None, min_length=1, max_length=255)
     carrier_name: str | None = None

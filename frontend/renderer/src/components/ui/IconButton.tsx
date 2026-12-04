@@ -27,7 +27,7 @@ const variantStyles: Record<IconButtonVariant, string> = {
   ghost:
     "text-text-muted hover:bg-bg-raised hover:text-text-primary active:bg-bg-subtle",
   destructive:
-    "bg-error text-white hover:bg-red-700 active:bg-red-800 shadow-sm",
+    "bg-error text-white hover:bg-error/90 active:bg-error shadow-sm",
   success:
     "bg-success text-white hover:opacity-90 active:opacity-100 shadow-sm",
 };
@@ -63,7 +63,7 @@ export const IconButton = forwardRef<HTMLButtonElement, IconButtonProps>(
         className={cn(
           "inline-flex items-center justify-center shrink-0 transition-all duration-150",
           "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand focus-visible:ring-offset-2 focus-visible:ring-offset-bg-base",
-          "disabled:opacity-50 disabled:cursor-not-allowed disabled:pointer-events-none",
+          "disabled:opacity-50 disabled:cursor-not-allowed",
           "active:scale-[0.98] motion-reduce:active:scale-100",
           variantStyles[variant],
           sizeStyles[size],

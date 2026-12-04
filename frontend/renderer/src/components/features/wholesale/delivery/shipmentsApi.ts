@@ -181,6 +181,7 @@ export async function updateShipment(
   patch: Partial<Shipment> & Pick<Shipment, "total_unit">,
 ): Promise<Shipment> {
   const body: Record<string, unknown> = {};
+  if (patch.version_id !== undefined) body.version_id = patch.version_id;
   if (patch.voucher_no !== undefined) body.voucher_no = patch.voucher_no;
   if (patch.supplier_name !== undefined)
     body.supplier_name = patch.supplier_name;

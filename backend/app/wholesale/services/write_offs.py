@@ -14,7 +14,6 @@ from app.wholesale.models.entities import (
     WholesaleWriteOff,
     WholesaleWriteOffReason,
 )
-from app.wholesale.schemas.write_offs import IssueCreateIn, IssueUpdateIn
 from app.wholesale.services.audit import record_audit_log
 from app.wholesale.services.colors import color_qty_pairs, color_qty_problem, parse_color_qty
 from app.wholesale.services.lifecycle import (
@@ -29,18 +28,19 @@ from app.wholesale.services.inventory import (
     delivered_pairs_by_order,
     effective_allocated_color_pairs,
 )
+from app.wholesale.services.master_data import canonical_stock_code
 
 
 def _validate_reason(reason: WholesaleWriteOffReason | str) -> WholesaleWriteOffReason:
     try:
         return reason if isinstance(reason, WholesaleWriteOffReason) else WholesaleWriteOffReason(reason)
     except ValueError as error:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Choose a valid write-off reason") from error
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Choose a valid issue reason") from error
 
 
 def _positive(quantity: int) -> None:
     if quantity <= 0:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Write-off quantity must be greater than zero")
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Issue quantity must be greater than zero")
 
 
 def _loss_reason(reason: WholesaleWriteOffReason) -> None:
@@ -61,7 +61,7 @@ def _exceeding(quantity: int, remaining: int) -> None:
     if quantity > remaining:
         raise HTTPException(
             status.HTTP_422_UNPROCESSABLE_CONTENT,
-            f"Write-off cannot exceed the {remaining} still outstanding",
+            f"Issue quantity cannot exceed the {remaining} still outstanding",
         )
 
 
@@ -272,6 +272,22 @@ def write_off_shipment(
     )
 
 
+def _received_for_voucher_line(db: Session, line: SupplierVoucherLine) -> int:
+    voucher = line.voucher
+    code = canonical_stock_code(db, line.stock_code)
+    received = received_pairs_by_voucher_stock(db, [voucher.voucher_no], voucher.branch_id).get(
+        (voucher.voucher_no, code), 0,
+    )
+    for candidate in sorted(voucher.lines, key=lambda row: row.id):
+        if canonical_stock_code(db, candidate.stock_code) != code:
+            continue
+        counted = min(received, max(0, candidate.quantity_pairs - candidate.lost_quantity_pairs))
+        if candidate.id == line.id:
+            return counted
+        received -= counted
+    return 0
+
+
 def write_off_voucher_line(
     db: Session,
     voucher_line_id: str,
@@ -295,9 +311,7 @@ def write_off_voucher_line(
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Supplier voucher line not found")
     quantity, color_breakdown = _quantity_from_colors(line, quantity, color_breakdown)
     _positive(quantity)
-    received = received_pairs_by_voucher_stock(
-        db, [line.voucher.voucher_no], line.voucher.branch_id
-    ).get((line.voucher.voucher_no, line.stock_code), 0)
+    received = _received_for_voucher_line(db, line)
     remaining = max(0, line.quantity_pairs - received - line.lost_quantity_pairs)
     _exceeding(quantity, remaining)
     line.lost_quantity_pairs += quantity
@@ -343,12 +357,12 @@ def write_off_order_line(
     if line is None or (branch_id is not None and line.order.branch_id != branch_id):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Customer order line not found")
     if line.order.cancelled:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "A cancelled order cannot be written off")
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Cannot record an issue on a cancelled order.")
     quantity, color_breakdown = _quantity_from_colors(line, quantity, color_breakdown)
     _positive(quantity)
     delivered = delivered_pairs_by_order(db, [line.order_id], line.order.branch_id).get(
         line.order_id, {}
-    ).get(line.stock_code, 0)
+    ).get(canonical_stock_code(db, line.stock_code), 0)
     # Stock already set aside for this order is not short: it is on the shelf waiting to be
     # handed over, so it cannot be explained away (that would also mark the order delivered
     # with nothing having gone out).
@@ -386,7 +400,7 @@ def _find_entry(db: Session, entry_id: str, branch_id: str | None) -> WholesaleW
     if entry.record_type == "quantity_change":
         raise HTTPException(
             status.HTTP_422_UNPROCESSABLE_CONTENT,
-            "This Issue records a quantity change. Edit the original record to make another correction.",
+            "This issue records a quantity change. Edit the original record to make another correction.",
         )
     if entry.reason is WholesaleWriteOffReason.REPACKAGED:
         # A recount overwrote a count in place, so there is nothing to put back.
@@ -413,9 +427,7 @@ def _shift_loss(db: Session, entry: WholesaleWriteOff, new_quantity: int) -> Non
         )
         if line is None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "Supplier voucher line not found")
-        received = received_pairs_by_voucher_stock(
-            db, [line.voucher.voucher_no], line.voucher.branch_id
-        ).get((line.voucher.voucher_no, line.stock_code), 0)
+        received = _received_for_voucher_line(db, line)
         if delta > 0:
             _exceeding(delta, max(0, line.quantity_pairs - received - line.lost_quantity_pairs))
         line.lost_quantity_pairs = max(0, line.lost_quantity_pairs + delta)
@@ -435,7 +447,7 @@ def _shift_loss(db: Session, entry: WholesaleWriteOff, new_quantity: int) -> Non
         if delta > 0:
             delivered = delivered_pairs_by_order(db, [line.order_id], line.order.branch_id).get(
                 line.order_id, {}
-            ).get(line.stock_code, 0)
+            ).get(canonical_stock_code(db, line.stock_code), 0)
             held = sum(
                 effective_allocated_color_pairs(
                     line,
@@ -444,6 +456,7 @@ def _shift_loss(db: Session, entry: WholesaleWriteOff, new_quantity: int) -> Non
             )
             _exceeding(delta, max(0, line.quantity_pairs - delivered - line.lost_quantity_pairs - held))
         line.lost_quantity_pairs = max(0, line.lost_quantity_pairs + delta)
+        line.order.updated_at = func.now()
     elif entry.subject_type in ("shipment", "shipment_leg"):
         shipment_id = entry.subject_id
         leg = None
@@ -552,211 +565,6 @@ def delete_write_off(db: Session, entry_id: str, *, user_id: str, branch_id: str
     )
     db.delete(entry)
     db.commit()
-
-
-def create_manual_issue(
-    db: Session,
-    *,
-    user_id: str,
-    branch_id: str | None,
-    payload: IssueCreateIn,
-) -> WholesaleWriteOff:
-    """Manually record a real anomaly/issue against a voucher, order, or shipment.
-
-    Does NOT modify quantities, inventory, amounts, payments, or document status.
-    """
-    reference_type = payload.reference_type
-    ref_id = payload.reference_id.strip()
-    issue_type = payload.issue_type.strip()
-    subject_type = payload.subject_type.strip() or "general"
-    subject_id = payload.subject_id.strip() if payload.subject_id else None
-    affected_qty = payload.affected_quantity if payload.affected_quantity is not None else None
-    note = payload.note.strip()
-    if not note:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Note is required")
-
-    reference = ""
-    resolved_doc_id = ""
-    description = ""
-    stock_code = ""
-    unit = "unit"
-
-    if reference_type == "voucher":
-        voucher = (
-            db.query(SupplierVoucher)
-            .filter((SupplierVoucher.id == ref_id) | (SupplierVoucher.voucher_no == ref_id))
-            .first()
-        )
-        if voucher is None or (branch_id is not None and voucher.branch_id != branch_id):
-            raise HTTPException(status.HTTP_404_NOT_FOUND, "Supplier voucher not found")
-        reference = voucher.voucher_no
-        resolved_doc_id = voucher.id
-        description = f"Voucher {voucher.voucher_no}"
-        unit = "set"
-
-        if subject_type == "product" and subject_id:
-            line = db.get(SupplierVoucherLine, subject_id)
-            if line and line.voucher_id == voucher.id:
-                stock_code = line.stock_code
-                description = line.description
-                unit = line.unit.value
-        elif subject_type == "package":
-            unit = "package"
-            description = "Package"
-
-    elif reference_type == "order":
-        order = (
-            db.query(CustomerOrder)
-            .filter((CustomerOrder.id == ref_id) | (CustomerOrder.order_no == ref_id))
-            .first()
-        )
-        if order is None or (branch_id is not None and order.branch_id != branch_id):
-            raise HTTPException(status.HTTP_404_NOT_FOUND, "Customer order not found")
-        reference = order.order_no
-        resolved_doc_id = order.id
-        description = f"Order {order.order_no}"
-        unit = "set"
-
-        if subject_type == "product" and subject_id:
-            line = db.get(CustomerOrderLine, subject_id)
-            if line and line.order_id == order.id:
-                stock_code = line.stock_code
-                description = line.description
-                unit = line.unit.value
-        elif subject_type == "delivery":
-            description = "Delivery"
-            unit = "set"
-
-    elif reference_type == "shipment":
-        shipment = (
-            db.query(Shipment)
-            .filter((Shipment.id == ref_id) | (Shipment.shipment_no == ref_id))
-            .first()
-        )
-        if shipment is None or (branch_id is not None and shipment.branch_id != branch_id):
-            raise HTTPException(status.HTTP_404_NOT_FOUND, "Shipment not found")
-        reference = shipment.shipment_no
-        resolved_doc_id = shipment.id
-        description = f"Shipment {shipment.shipment_no}"
-        stock_code = shipment.voucher_no
-        unit = "package"
-    else:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Invalid reference type")
-
-    # Map issue_type to reason enum if possible, else OTHER
-    reason = WholesaleWriteOffReason.OTHER
-    try:
-        reason = WholesaleWriteOffReason(issue_type)
-    except ValueError:
-        if issue_type in ("shortfall", "short_shipped"):
-            reason = WholesaleWriteOffReason.SHORT_SHIPPED
-        elif "damaged" in issue_type:
-            reason = WholesaleWriteOffReason.DAMAGED
-        elif "transit" in issue_type or "lost" in issue_type:
-            reason = WholesaleWriteOffReason.LOST_IN_TRANSIT
-        else:
-            reason = WholesaleWriteOffReason.OTHER
-
-    entry = WholesaleWriteOff(
-        branch_id=branch_id,
-        reference_type=reference_type,
-        reference_id=resolved_doc_id,
-        issue_type=issue_type,
-        subject_type=subject_type,
-        subject_id=subject_id or resolved_doc_id,
-        reference=reference,
-        description=description,
-        stock_code=stock_code,
-        quantity=affected_qty if affected_qty is not None else 0,
-        unit=unit,
-        color_breakdown=payload.color_breakdown.strip() if payload.color_breakdown else "",
-        record_type="manual_issue",
-        status="open",
-        reason=reason,
-        note=note,
-        recorded_by_user_id=user_id,
-    )
-    db.add(entry)
-    db.flush()
-    record_audit_log(
-        db,
-        branch_id=branch_id,
-        entity_type="issue",
-        entity_id=entry.id,
-        action="created",
-        operator_id=user_id,
-        summary=f"Created issue on {reference}: {issue_type}",
-        payload={
-            "reference_type": reference_type,
-            "reference_id": resolved_doc_id,
-            "issue_type": issue_type,
-            "subject_type": subject_type,
-            "affected_quantity": affected_qty,
-            "note": note,
-        },
-    )
-    db.commit()
-    db.refresh(entry)
-    return entry
-
-
-def resolve_issue(
-    db: Session,
-    issue_id: str,
-    *,
-    user_id: str,
-    branch_id: str | None = None,
-) -> WholesaleWriteOff:
-    entry = db.get(WholesaleWriteOff, issue_id)
-    if entry is None or (branch_id is not None and entry.branch_id != branch_id):
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "Issue not found")
-    entry.status = "resolved"
-    entry.resolved_at = func.now()
-    entry.resolved_by_user_id = user_id
-    record_audit_log(
-        db,
-        branch_id=entry.branch_id,
-        entity_type="issue",
-        entity_id=entry.id,
-        action="resolved",
-        operator_id=user_id,
-        summary=f"Marked issue on {entry.reference} resolved",
-        payload={"issue_id": entry.id, "status": "resolved"},
-    )
-    db.commit()
-    db.refresh(entry)
-    return entry
-
-
-def update_issue(
-    db: Session,
-    issue_id: str,
-    payload: IssueUpdateIn,
-    *,
-    user_id: str,
-    branch_id: str | None = None,
-) -> WholesaleWriteOff:
-    entry = db.get(WholesaleWriteOff, issue_id)
-    if entry is None or (branch_id is not None and entry.branch_id != branch_id):
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "Issue not found")
-    if payload.status is not None:
-        if payload.status == "resolved":
-            entry.status = "resolved"
-            entry.resolved_at = func.now()
-            entry.resolved_by_user_id = user_id
-        elif payload.status == "open":
-            entry.status = "open"
-            entry.resolved_at = None
-            entry.resolved_by_user_id = None
-    if payload.note is not None:
-        entry.note = payload.note.strip()
-    if payload.issue_type is not None:
-        entry.issue_type = payload.issue_type.strip()
-    if payload.affected_quantity is not None:
-        entry.quantity = payload.affected_quantity
-    db.commit()
-    db.refresh(entry)
-    return entry
 
 
 def list_write_offs(

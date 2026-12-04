@@ -1,16 +1,15 @@
-import { useEffect, useRef, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { type Session } from "@renderer/lib/auth";
 import { useExplainScreen } from "@renderer/components/features/explain/explainContext";
-import { fetchJson, refreshEverything } from "@renderer/lib/queryClient";
-import { RefreshButton } from "@renderer/components/ui/RefreshButton";
+import { fetchJson } from "@renderer/lib/queryClient";
+import { useWholesaleQuery } from "../shared/useWholesaleQuery";
+import { WHOLESALE_QUERY_KEYS } from "../shared/queryKeys";
 import { TabBar } from "@renderer/components/ui/Tabs";
 import { ExportDataButtons } from "@renderer/components/features/wholesale/monitoring/ExportDataButtons";
 import { WholesaleSummaryDashboard } from "@renderer/components/features/wholesale/monitoring/WholesaleSummaryDashboard";
 import { PeriodControls } from "@renderer/components/features/dashboard/shared";
 import { usePeriodRange } from "@renderer/components/features/dashboard/usePeriodRange";
 import { DASHBOARD_PERIOD_OPTIONS } from "@renderer/components/features/dashboard/helpers";
-import { DashboardError, DashboardLoading } from "./dashboardParts";
 import { WholesaleHealthDashboard } from "@renderer/components/features/wholesale/monitoring/WholesaleHealthDashboard";
 import { WholesaleRevenueDashboard } from "@renderer/components/features/wholesale/monitoring/WholesaleRevenueDashboard";
 import { ScopeToggle, type DashboardScope } from "./ScopeToggle";
@@ -27,9 +26,9 @@ const DASHBOARD_TABS = [
   { id: "summary", label: "Summary" },
   { id: "health", label: "Health" },
   { id: "revenue", label: "Revenue" },
-  { id: "cost", label: "Cost" },
+  { id: "cost", label: "Profit & Cost" },
   { id: "inventory", label: "Inventory" },
-  { id: "customer", label: "Customer" },
+  { id: "customer", label: "Customers" },
 ] as const;
 
 type DashboardView = (typeof DASHBOARD_TABS)[number]["id"];
@@ -62,40 +61,29 @@ export default function MonitoringDashboardPage({
   // the same one the retail Dashboard uses (Daily, Weekly, Monthly, or a custom range).
   // Inventory is the current stock position, so it intentionally has no date range.
   const range = usePeriodRange("monthly");
-  const window = {
-    period: range.period,
-    dateFrom: range.applied.from,
-    dateTo: range.applied.to,
-    month: range.month,
-  };
+  const window = useMemo(
+    () => ({
+      period: range.period,
+      dateFrom: range.applied.from,
+      dateTo: range.applied.to,
+      month: range.month,
+    }),
+    [range.period, range.applied.from, range.applied.to, range.month],
+  );
 
-  const summaryQuery = useQuery({
+  const summaryQuery = useWholesaleQuery({
     // Stock is how it stands now, so the Summary read does not depend on the period.
-    queryKey: ["wholesale", "summary"] as const,
-    queryFn: async () => {
-      return await fetchJson<WholesaleSummaryData>(
-        WHOLESALE_SUMMARY_URL,
-        session,
-      );
-    },
+    queryKey: WHOLESALE_QUERY_KEYS.summary,
+    queryFn: ({ signal }) =>
+      fetchJson<WholesaleSummaryData>(WHOLESALE_SUMMARY_URL, session, signal),
   });
-
-  const isRefreshing = summaryQuery.isFetching;
-
-  const handleRefresh = (): void => {
-    void summaryQuery.refetch();
-    // Each non-summary tab owns its own request.
-    if (view !== "summary") {
-      refreshEverything();
-    }
-  };
 
   return (
     <div className="flex flex-col gap-4">
       {/* Streamlined Dashboard Navigation & Filters Toolbar (Matching Retail Summary Dashboard) */}
       <div className="flex flex-col gap-2 pb-2 border-b border-border">
         <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
-          <div className="flex items-center gap-3">
+          <div className="flex min-w-0 max-w-full items-center gap-3">
             <h1 className="text-lg font-bold tracking-tight text-text-primary shrink-0 hidden sm:block">
               Dashboard
             </h1>
@@ -103,13 +91,12 @@ export default function MonitoringDashboardPage({
               tabs={DASHBOARD_TABS}
               activeTab={view}
               onSelect={setView}
-              className="border-b-0 w-auto"
+              className="border-b-0 min-w-0 max-w-full"
             />
           </div>
 
           <div className="flex items-center gap-2">
             <ExportDataButtons session={session} />
-            <RefreshButton onClick={handleRefresh} refreshing={isRefreshing} />
           </div>
         </div>
 
@@ -159,22 +146,14 @@ export default function MonitoringDashboardPage({
           <WholesaleInventoryDashboard session={session} />
         )}
 
-        {view === "summary" &&
-          summaryQuery.data === undefined &&
-          (summaryQuery.isError ? (
-            <DashboardError
-              title="Summary"
-              reload={async () => {
-                await summaryQuery.refetch();
-              }}
-            />
-          ) : (
-            <DashboardLoading tiles={5} />
-          ))}
-        {view === "summary" && summaryQuery.data !== undefined && (
+        {view === "summary" && (
           <WholesaleSummaryDashboard
             session={session}
             summaryData={summaryQuery.data}
+            summaryIsError={summaryQuery.isError}
+            onRetrySummary={async () => {
+              await summaryQuery.refetch();
+            }}
             scope={summaryScope}
             window={window}
             onSelectTab={setView}
@@ -182,6 +161,9 @@ export default function MonitoringDashboardPage({
           />
         )}
       </div>
+      <p className="pt-1 text-right text-[11px] text-text-muted">
+        All money amounts in MMK.
+      </p>
     </div>
   );
 }

@@ -33,6 +33,16 @@ export interface Session {
   /** The long-lived opaque session that mints new access tokens. Never sent to the API. */
   session: string;
   user: SessionUser;
+  wholesaleBranchId?: string;
+}
+
+export function scopeWholesaleUrl(url: string, session: Session): string {
+  if (!session.wholesaleBranchId) return url;
+  const origin = new URL(apiBaseUrl || window.location.href);
+  const scoped = new URL(url, origin);
+  if (scoped.origin !== origin.origin || !scoped.pathname.startsWith("/api/wholesale/")) return url;
+  scoped.searchParams.set("wholesale_branch_id", session.wholesaleBranchId);
+  return scoped.toString();
 }
 
 interface AuthResponse {
@@ -80,11 +90,15 @@ async function post(path: string, payload: unknown): Promise<AuthResponse> {
   }
   const body = await response.json().catch(() => null);
   if (!response.ok) {
-    // The backend forwards Neon Auth's own message ("Invalid email or password"), which
-    // is what the sign-in screen should show.
-    throw new AuthRejectedError(
-      body?.detail ?? body?.message ?? `Sign-in failed (${response.status})`,
-    );
+    const message =
+      body?.detail ?? body?.message ?? `Sign-in failed (${response.status})`;
+    // Only 4xx responses (401/403/400/422) mean the credentials or session were rejected.
+    // Upstream 5xx (e.g. 502 Bad Gateway when Neon Auth is momentarily unreachable) must
+    // not be treated as a revoked session, or transient outages will sign users out.
+    if (response.status >= 400 && response.status < 500) {
+      throw new AuthRejectedError(message);
+    }
+    throw new Error(message);
   }
   return body as AuthResponse;
 }
@@ -157,15 +171,23 @@ export async function signOut(session: Session | null): Promise<void> {
  * too, since that needs the network as well. Keeping the session lets the app open on
  * its saved data and pick the connection up when it returns.
  */
-async function refreshSession(current: Session): Promise<Session | null> {
-  try {
-    const body = await post("/api/auth/refresh", { session: current.session });
-    const next: Session = { ...current, access_token: body.access_token };
-    storeSession(next);
-    return next;
-  } catch (error) {
-    return error instanceof AuthRejectedError ? null : current;
-  }
+let activeRefresh: Promise<Session | null> | null = null;
+
+export async function refreshSession(current: Session): Promise<Session | null> {
+  if (activeRefresh) return activeRefresh;
+  activeRefresh = (async () => {
+    try {
+      const body = await post("/api/auth/refresh", { session: current.session });
+      const next: Session = { ...current, access_token: body.access_token };
+      storeSession(next);
+      return next;
+    } catch (error) {
+      return error instanceof AuthRejectedError ? null : current;
+    } finally {
+      activeRefresh = null;
+    }
+  })();
+  return activeRefresh;
 }
 
 /**
@@ -194,7 +216,7 @@ export function startSessionRefresh(
 /** Seconds of slack, so a token about to expire in flight is treated as expired. */
 const EXPIRY_SKEW_SECONDS = 30;
 
-function isExpired(token: string): boolean {
+export function isExpired(token: string): boolean {
   try {
     const [, payload] = token.split(".");
     const claims = JSON.parse(
@@ -270,8 +292,20 @@ export function installAuthRetry(
       const current = getSession();
       if (current && isExpired(current.access_token)) {
         const next = await refreshOnce(current);
-        if (next)
+        if (next) {
           return original(input, withToken(input, init, next.access_token));
+        }
+        // If the session refresh itself was rejected (session expired / revoked on server),
+        // do NOT send the dead request across the network to produce guaranteed 401 console errors.
+        // Return a synthetic 401 response directly.
+        return new Response(
+          JSON.stringify({ detail: "Authentication expired. Please sign in again." }),
+          {
+            status: 401,
+            statusText: "Unauthorized",
+            headers: { "Content-Type": "application/json" },
+          },
+        );
       }
     }
 
@@ -281,7 +315,16 @@ export function installAuthRetry(
     const current = getSession();
     if (!current) return response;
     const next = await refreshOnce(current);
-    if (!next) return response;
+    if (!next) {
+      return new Response(
+        JSON.stringify({ detail: "Authentication expired. Please sign in again." }),
+        {
+          status: 401,
+          statusText: "Unauthorized",
+          headers: { "Content-Type": "application/json" },
+        },
+      );
+    }
     return original(input, withToken(input, init, next.access_token));
   };
   return () => {

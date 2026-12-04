@@ -1,10 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { type Session } from "@renderer/lib/auth";
 import { fetchJson } from "@renderer/lib/queryClient";
 import { cn } from "@renderer/lib/utils";
 import { Pill } from "@renderer/components/ui/Pill";
 import { IconButton } from "@renderer/components/ui/IconButton";
+import { Spinner } from "@renderer/components/ui/Spinner";
 import {
   SearchIcon,
   CloseIcon,
@@ -16,28 +17,9 @@ import {
   TruckIcon,
   WarehouseIcon,
 } from "@renderer/components/ui/icons";
-import {
-  CUSTOMER_ORDERS_URL,
-  CUSTOMERS_URL,
-  SHIPMENTS_URL,
-  SUPPLIER_VOUCHERS_URL,
-  SUPPLIERS_URL,
-  WHOLESALE_PRODUCTS_URL,
-  ordersFromWire,
-  shipmentsFromWire,
-  vouchersFromWire,
-  type CustomerOrderWire,
-  type ShipmentWire,
-  type SupplierVoucherWire,
-  type WholesaleCustomerWire,
-  type WholesaleNamedEntityWire,
-  type WholesaleProductWire,
-} from "@renderer/components/features/wholesale/shared/api";
+import { WHOLESALE_SEARCH_URL } from "@renderer/components/features/wholesale/shared/api";
 import { WHOLESALE_QUERY_KEYS } from "@renderer/components/features/wholesale/shared/queryKeys";
 import { type RecordKind } from "@renderer/components/features/wholesale/shared/RecordHost";
-import { formatKyat } from "@renderer/components/features/wholesale/shared/shared";
-import { orderBalance } from "@renderer/components/features/wholesale/orders/customerOrders";
-import { voucherBalance } from "@renderer/components/features/wholesale/vouchers/supplierVouchers";
 
 interface SearchResultItem {
   id: string;
@@ -46,7 +28,10 @@ interface SearchResultItem {
   subtitle: string;
   badge?: string;
   badgeVariant?: "default" | "brand" | "warning" | "success" | "error";
-  raw?: unknown;
+}
+
+interface SearchResponseWire {
+  items: SearchResultItem[];
 }
 
 export interface WholesaleSearchModalProps {
@@ -67,57 +52,26 @@ export function WholesaleSearchModal({
   onSelect,
 }: WholesaleSearchModalProps): React.JSX.Element | null {
   const [query, setQuery] = useState("");
+  const [debouncedQuery, setDebouncedQuery] = useState("");
   const [selectedIndex, setSelectedIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
 
-  // Queries for cached master data & records
-  const ordersQuery = useQuery({
-    queryKey: WHOLESALE_QUERY_KEYS.orders,
+  useEffect(() => {
+    if (!open) return;
+    const handle = window.setTimeout(() => {
+      setDebouncedQuery(query.trim());
+    }, 180);
+    return () => window.clearTimeout(handle);
+  }, [query, open]);
+
+  const searchQuery = useQuery({
+    queryKey: [...WHOLESALE_QUERY_KEYS.all, "search", debouncedQuery],
     queryFn: () =>
-      fetchJson<CustomerOrderWire[]>(
-        `${CUSTOMER_ORDERS_URL}?page_size=2000`,
+      fetchJson<SearchResponseWire>(
+        `${WHOLESALE_SEARCH_URL}?q=${encodeURIComponent(debouncedQuery)}&limit=8`,
         session,
       ),
-    select: ordersFromWire,
-    enabled: open,
-  });
-
-  const vouchersQuery = useQuery({
-    queryKey: WHOLESALE_QUERY_KEYS.vouchers,
-    queryFn: () =>
-      fetchJson<SupplierVoucherWire[]>(
-        `${SUPPLIER_VOUCHERS_URL}?page_size=2000`,
-        session,
-      ),
-    select: vouchersFromWire,
-    enabled: open,
-  });
-
-  const shipmentsQuery = useQuery({
-    queryKey: WHOLESALE_QUERY_KEYS.shipments,
-    queryFn: () =>
-      fetchJson<ShipmentWire[]>(`${SHIPMENTS_URL}?page_size=2000`, session),
-    select: shipmentsFromWire,
-    enabled: open,
-  });
-
-  const customersQuery = useQuery({
-    queryKey: WHOLESALE_QUERY_KEYS.customers,
-    queryFn: () => fetchJson<WholesaleCustomerWire[]>(CUSTOMERS_URL, session),
-    enabled: open,
-  });
-
-  const suppliersQuery = useQuery({
-    queryKey: WHOLESALE_QUERY_KEYS.suppliers,
-    queryFn: () =>
-      fetchJson<WholesaleNamedEntityWire[]>(SUPPLIERS_URL, session),
-    enabled: open,
-  });
-
-  const productsQuery = useQuery({
-    queryKey: WHOLESALE_QUERY_KEYS.products,
-    queryFn: () =>
-      fetchJson<WholesaleProductWire[]>(WHOLESALE_PRODUCTS_URL, session),
+    staleTime: 10 * 1000,
     enabled: open,
   });
 
@@ -125,173 +79,13 @@ export function WholesaleSearchModal({
   useEffect(() => {
     if (open) {
       setQuery("");
+      setDebouncedQuery("");
       setSelectedIndex(0);
       setTimeout(() => inputRef.current?.focus(), 50);
     }
   }, [open]);
 
-  // Aggregate and search results
-  const results: SearchResultItem[] = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    const items: SearchResultItem[] = [];
-
-    // 1. Customers
-    if (Array.isArray(customersQuery.data)) {
-      for (const c of customersQuery.data) {
-        if (
-          !q ||
-          c.name.toLowerCase().includes(q) ||
-          (c.phone && c.phone.includes(q)) ||
-          (c.address && c.address.toLowerCase().includes(q))
-        ) {
-          items.push({
-            id: c.name,
-            kind: "customer",
-            title: c.name,
-            subtitle:
-              [c.phone, c.address].filter(Boolean).join(" · ") || "Customer",
-            badge: "Customer",
-            badgeVariant: "brand",
-          });
-        }
-      }
-    }
-
-    // 2. Suppliers
-    if (Array.isArray(suppliersQuery.data)) {
-      for (const s of suppliersQuery.data) {
-        if (!q || s.name.toLowerCase().includes(q)) {
-          const phone = typeof s.phone === "string" ? s.phone : undefined;
-          const address = typeof s.address === "string" ? s.address : undefined;
-          const detail = [phone, address].filter(Boolean).join(" · ");
-          items.push({
-            id: s.name,
-            kind: "supplier",
-            title: s.name,
-            subtitle: detail ? `Supplier · ${detail}` : "Supplier",
-            badge: "Supplier",
-            badgeVariant: "warning",
-          });
-        }
-      }
-    }
-
-    // 3. Products
-    if (Array.isArray(productsQuery.data)) {
-      for (const p of productsQuery.data) {
-        if (
-          !q ||
-          p.stock_code.toLowerCase().includes(q) ||
-          p.description.toLowerCase().includes(q)
-        ) {
-          items.push({
-            id: p.stock_code,
-            kind: "product",
-            title: p.stock_code,
-            subtitle: `${p.description} · Group: ${p.product_group} · ${p.default_unit}s`,
-            badge: "Product",
-            badgeVariant: "default",
-          });
-        }
-      }
-    }
-
-    // 4. Orders
-    if (Array.isArray(ordersQuery.data)) {
-      for (const o of ordersQuery.data) {
-        if (
-          !q ||
-          o.order_no.toLowerCase().includes(q) ||
-          o.customer_name.toLowerCase().includes(q) ||
-          o.lines.some((l) => l.stock_code.toLowerCase().includes(q))
-        ) {
-          const bal = orderBalance(o);
-          items.push({
-            id: o.order_id,
-            kind: "order",
-            title: `${o.order_no} · ${o.customer_name}`,
-            subtitle: `${o.lines.map((l) => l.stock_code).join(", ")} · Left to collect: ${formatKyat(bal)}`,
-            badge: o.order_status,
-            badgeVariant: bal > 0 ? "warning" : "success",
-            raw: o,
-          });
-        }
-      }
-    }
-
-    // 5. Vouchers
-    if (Array.isArray(vouchersQuery.data)) {
-      for (const v of vouchersQuery.data) {
-        if (
-          !q ||
-          v.voucher_no.toLowerCase().includes(q) ||
-          v.supplier_name.toLowerCase().includes(q) ||
-          v.lines.some((l) => l.stock_code.toLowerCase().includes(q))
-        ) {
-          const bal = voucherBalance(v);
-          items.push({
-            id: v.voucher_id,
-            kind: "voucher",
-            title: `${v.voucher_no} · ${v.supplier_name}`,
-            subtitle: `${v.lines.map((l) => l.stock_code).join(", ")} · Left to pay: ${formatKyat(bal)}`,
-            badge: "Voucher",
-            badgeVariant: "warning",
-            raw: v,
-          });
-        }
-      }
-    }
-
-    // 6. Shipments
-    if (Array.isArray(shipmentsQuery.data)) {
-      for (const s of shipmentsQuery.data) {
-        if (
-          !q ||
-          s.shipment_no.toLowerCase().includes(q) ||
-          s.supplier_name.toLowerCase().includes(q) ||
-          (s.carrier_name && s.carrier_name.toLowerCase().includes(q)) ||
-          s.voucher_no.toLowerCase().includes(q)
-        ) {
-          items.push({
-            id: s.shipment_id,
-            kind: "shipment",
-            title: `${s.shipment_no} (${s.carrier_name || "Direct"})`,
-            subtitle: `From ${s.supplier_name} · Voucher ${s.voucher_no} · ${s.total_packages} ${s.total_packages === 1 ? "package" : "packages"}`,
-            badge: "Shipment",
-            badgeVariant: "brand",
-            raw: s,
-          });
-        }
-      }
-    }
-
-    // Ranking: Exact matches first, then starts-with, then contains
-    if (q) {
-      items.sort((a, b) => {
-        const aExact = a.title.toLowerCase() === q || a.id.toLowerCase() === q;
-        const bExact = b.title.toLowerCase() === q || b.id.toLowerCase() === q;
-        if (aExact && !bExact) return -1;
-        if (!aExact && bExact) return 1;
-
-        const aStarts = a.title.toLowerCase().startsWith(q);
-        const bStarts = b.title.toLowerCase().startsWith(q);
-        if (aStarts && !bStarts) return -1;
-        if (!aStarts && bStarts) return 1;
-
-        return 0;
-      });
-    }
-
-    return items.slice(0, 30);
-  }, [
-    query,
-    customersQuery.data,
-    suppliersQuery.data,
-    productsQuery.data,
-    ordersQuery.data,
-    vouchersQuery.data,
-    shipmentsQuery.data,
-  ]);
+  const results: SearchResultItem[] = searchQuery.data?.items ?? [];
 
   function handleKeyDown(e: React.KeyboardEvent): void {
     if (e.key === "ArrowDown") {
@@ -343,6 +137,8 @@ export function WholesaleSearchModal({
     }
   }
 
+  const isLoading = searchQuery.isLoading;
+
   if (!open) return null;
 
   return (
@@ -366,7 +162,7 @@ export function WholesaleSearchModal({
               setQuery(e.target.value);
               setSelectedIndex(0);
             }}
-            placeholder="Search customers, suppliers, products, orders, vouchers..."
+            placeholder="Search vouchers, suppliers, customers, products..."
             className="w-full bg-transparent text-sm font-medium text-text-primary placeholder:text-text-muted focus:outline-none"
           />
           {query && (
@@ -387,11 +183,16 @@ export function WholesaleSearchModal({
 
         {/* Results List */}
         <div className="flex-1 overflow-y-auto p-2 divide-y divide-border/40">
-          {results.length === 0 ? (
+          {isLoading ? (
+            <div className="flex flex-col items-center justify-center py-12 gap-2 text-xs text-text-muted">
+              <Spinner className="w-5 h-5 text-brand" />
+              <span>Loading wholesale data...</span>
+            </div>
+          ) : results.length === 0 ? (
             <div className="p-8 text-center text-xs text-text-muted">
               {query
                 ? `No results found for "${query}"`
-                : "Type a name, product code, or order number to search"}
+                : "Type a name, stock code, or voucher number to search"}
             </div>
           ) : (
             results.map((item, idx) => {
@@ -447,8 +248,13 @@ export function WholesaleSearchModal({
         </div>
 
         {/* Footer */}
-        <div className="flex items-center justify-end border-t border-border px-4 py-2 bg-bg-raised/30 text-[11px] text-text-muted">
-          <span>{results.length} results</span>
+        <div className="flex items-center justify-between border-t border-border px-4 py-2 bg-bg-raised/30 text-[11px] text-text-muted">
+          <span>
+            {isLoading
+              ? "Fetching data..."
+              : `${results.length} result${results.length === 1 ? "" : "s"}`}
+          </span>
+          <span className="hidden sm:inline">Use Arrow keys to navigate, Enter to select, Esc to close</span>
         </div>
       </div>
     </div>

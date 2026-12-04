@@ -10,6 +10,7 @@ import type {
 
 export type CustomerOrderStatus =
   | "waiting_for_stock"
+  | "partly_ready"
   | "ready_to_deliver"
   | "partly_delivered"
   | "delivered";
@@ -37,7 +38,7 @@ export function dashboardToCustomerFilter(
     case "unpaid":
       return {
         orderStatus: [],
-        paymentStatus: ["not_paid"],
+        paymentStatus: ["not_paid", "partly_paid"],
       };
     case "waiting-for-stock":
       return {
@@ -97,7 +98,7 @@ export function dashboardToSupplierFilter(
     case "unpaid":
       return {
         voucherStatus: [],
-        paymentStatus: ["not_paid"],
+        paymentStatus: ["not_paid", "partly_paid"],
       };
   }
 }

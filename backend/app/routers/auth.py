@@ -42,6 +42,7 @@ def me(user: User = Depends(get_current_app_user)) -> dict:
 
 
 SESSION_COOKIE = "__Secure-neon-auth.session_token"
+INSECURE_SESSION_COOKIE = "neon-auth.session_token"
 # Neon Auth refuses a request with no Origin ("MISSING_ORIGIN") because it wants to know
 # where a callback would land. Nothing here uses callbacks, but the header has to be
 # something, so it names this backend.
@@ -87,23 +88,31 @@ def _forward_error(response: httpx.Response) -> HTTPException:
 
 def _mint_jwt(client: httpx.Client, session: str) -> dict[str, Any]:
     """Exchange the opaque session for a JWT the rest of the API can verify."""
+    cookies = {SESSION_COOKIE: session}
+    if session:
+        cookies[INSECURE_SESSION_COOKIE] = session
     response = client.get(
         f"{_base_url()}/token",
         headers={"Origin": ORIGIN_HEADER},
-        cookies={SESSION_COOKIE: session},
+        cookies=cookies,
     )
     if response.status_code != 200:
         raise _forward_error(response)
     token = response.json().get("token")
     if not token:
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, "Auth service returned no token")
-    return {"access_token": token, "session": session}
+    new_session = (
+        response.cookies.get(SESSION_COOKIE)
+        or response.cookies.get(INSECURE_SESSION_COOKIE)
+        or session
+    )
+    return {"access_token": token, "session": new_session}
 
 
 def _session_from(response: httpx.Response) -> str:
     """The signed cookie value, which is what /token accepts — not the bare `token`
     field in the body, which is only the first half of it."""
-    session = response.cookies.get(SESSION_COOKIE)
+    session = response.cookies.get(SESSION_COOKIE) or response.cookies.get(INSECURE_SESSION_COOKIE)
     if not session:
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, "Auth service returned no session")
     return session
@@ -158,6 +167,9 @@ def logout(payload: SessionToken) -> dict[str, str]:
         client.post(
             f"{_base_url()}/sign-out",
             headers={"Origin": ORIGIN_HEADER},
-            cookies={SESSION_COOKIE: payload.session},
+            cookies={
+                SESSION_COOKIE: payload.session,
+                INSECURE_SESSION_COOKIE: payload.session,
+            },
         )
     return {"status": "signed out"}

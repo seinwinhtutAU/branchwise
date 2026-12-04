@@ -41,11 +41,17 @@ export function draftToVoucherLine(
   index: number,
 ): SupplierVoucherLine {
   const foreign = isForeignCurrency(line.currency_code);
+  const sellCurrency = (line.selling_currency_code ?? DEFAULT_CURRENCY) as CurrencyCode;
+  const sellForeign = isForeignCurrency(sellCurrency);
   return {
     voucher_line_id: draftRowId(line, index),
     stock_code: line.stock_code,
+    display_stock_code: line.display_stock_code,
     description: line.description,
     product_group: line.product_group,
+    ...(line.inventory_groups !== undefined
+      ? { inventory_groups: line.inventory_groups }
+      : {}),
     color_breakdown: line.color_breakdown,
     unit: line.unit,
     unit_conversions: line.unit_conversions,
@@ -58,6 +64,17 @@ export function draftToVoucherLine(
       ? Number(line.original_buying_price) || 0
       : null,
     exchange_rate: foreign ? Number(line.exchange_rate) || 0 : null,
+    customer_name: line.customer_name ?? "",
+    selling_currency_code: sellCurrency,
+    selling_price: Number(line.selling_price) || 0,
+    original_selling_price: sellForeign
+      ? Number(line.original_selling_price) || 0
+      : null,
+    selling_exchange_rate: sellForeign
+      ? Number(line.selling_exchange_rate) || 0
+      : null,
+    delivered_quantity_pairs: line.delivered_quantity_pairs ?? 0,
+    color_override: line.color_override ?? false,
   };
 }
 
@@ -73,8 +90,12 @@ export function voucherLineToDraft(
   return {
     row_id: line.voucher_line_id,
     stock_code: line.stock_code,
+    display_stock_code: line.display_stock_code,
     description: line.description,
     product_group: line.product_group,
+    ...(line.inventory_groups !== undefined
+      ? { inventory_groups: line.inventory_groups }
+      : {}),
     color_breakdown: line.color_breakdown,
     unit: line.unit,
     unit_conversions: line.unit_conversions ?? PAIRS_PER,
@@ -85,6 +106,23 @@ export function voucherLineToDraft(
         ? String(line.original_buying_price)
         : "",
     exchange_rate: line.exchange_rate != null ? String(line.exchange_rate) : "",
+    customer_name: line.customer_name ?? "",
+    selling_currency_code: (line.selling_currency_code ??
+      DEFAULT_CURRENCY) as CurrencyCode,
+    selling_price:
+      line.selling_price && line.selling_price > 0
+        ? String(line.selling_price)
+        : "",
+    original_selling_price:
+      line.original_selling_price != null
+        ? String(line.original_selling_price)
+        : "",
+    selling_exchange_rate:
+      line.selling_exchange_rate != null
+        ? String(line.selling_exchange_rate)
+        : "",
+    delivered_quantity_pairs: line.delivered_quantity_pairs ?? 0,
+    color_override: line.color_override ?? false,
     ...(before?.for_order_lines
       ? { for_order_lines: before.for_order_lines }
       : {}),

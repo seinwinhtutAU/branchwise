@@ -46,7 +46,7 @@ function StockByPlace({
                     {place.name}
                   </span>
                   <span className="block text-xs text-text-muted">
-                    {place.is_warehouse ? "Warehouse" : "Receiving gate"}
+                    {place.is_warehouse ? "In warehouse" : "At receiving gate"}
                   </span>
                 </span>
                 <span className="text-right">
@@ -78,10 +78,10 @@ export function OpenInventorySection({
   const segments = [
     {
       key: "available_pairs",
-      label: "Available",
+      label: "Free stock",
       color: SERIES_COLORS.primary,
     },
-    { key: "committed_pairs", label: "Allocated", color: SERIES_COLORS.purple },
+    { key: "committed_pairs", label: "Customer needs", color: SERIES_COLORS.purple },
     { key: "incoming_pairs", label: "Incoming", color: SERIES_COLORS.amber },
   ] as const;
 

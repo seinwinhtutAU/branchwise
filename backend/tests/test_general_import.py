@@ -79,7 +79,7 @@ def test_the_check_says_what_a_daily_usage_workbook_holds(admin: TestClient, db_
 def test_the_check_reads_salary_and_zero_selling_with_the_branches_in_the_file(admin: TestClient):
     salary = inspect_general(admin, "salary.xlsx", salary_workbook()).json()
     assert [(f["kind"], f["rows"]) for f in salary["found"]] == [("salary", 4)]
-    assert salary["found"][0]["branches"] == ["WestMall", "BranchAlpha", "CentralStore", "Downtown"]
+    assert salary["found"][0]["branches"] == ["BranchAlpha", "CentralStore", "Downtown", "WestMall"]
     assert salary["needs_branch"] is False
 
     zero = inspect_general(admin, "zero.xlsx", _zero_selling_file()).json()

@@ -1200,3 +1200,18 @@ def test_a_longer_window_still_uses_the_same_dates_last_year():
     assert (month.previous_start, month.previous_end) == (
         datetime.date(2025, 9, 1), datetime.date(2025, 9, 30)
     )
+
+
+def test_alerts_summary_returns_counts_per_retail_branch(
+    authed_client: TestClient, db_session: Session
+):
+    retail_1 = _make_branch(db_session, "Retail 1")
+    retail_2 = _make_branch(db_session, "Retail 2")
+    _make_admin_user(db_session)
+    db_session.commit()
+
+    response = authed_client.get("/api/dashboard/alerts-summary")
+    assert response.status_code == 200
+    payload = response.json()
+    assert [b["branch_id"] for b in payload["branches"]] == [retail_1.id, retail_2.id]
+    assert all(isinstance(b["alert_count"], int) for b in payload["branches"])

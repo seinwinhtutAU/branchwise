@@ -1,13 +1,14 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   EDITABLE_COLUMN_HINT,
   EditMark,
 } from "@renderer/components/features/wholesale/shared/ui";
 import { cn } from "@renderer/lib/utils";
 import { Button } from "@renderer/components/ui/Button";
+import { ConfirmDialog } from "@renderer/components/ui/ConfirmDialog";
+import { IconButton } from "@renderer/components/ui/IconButton";
 import { Input } from "@renderer/components/ui/Input";
 import {
-  CopyIcon,
   PackageIcon,
   PlusIcon,
   TrashIcon,
@@ -24,9 +25,14 @@ import {
 import {
   FloatingLayer,
   SuggestInput,
+  type SuggestionEntry,
 } from "@renderer/components/features/wholesale/shared/ui";
 import { CELL, CELL_TD } from "./cellStyles";
 import { PopupCell } from "./PopupCell";
+import { ProductThumbnail } from "../shared/ProductThumbnail";
+import { ProductCodeLabel } from "../shared/ProductCodeLabel";
+import { ProductCell } from "../shared/ProductCell";
+import { GROUP_LABELS } from "@renderer/components/features/wholesale/shared/products";
 import { ChipsWithTotal } from "@renderer/components/features/wholesale/shared/ChipsWithTotal";
 import { PresetColorPicker } from "@renderer/components/features/wholesale/orders/PresetColorPicker";
 import type { Unit } from "@renderer/components/features/wholesale/shared/units";
@@ -36,8 +42,13 @@ import {
   type Receiving,
   type ReceivingPackage,
 } from "@renderer/components/features/wholesale/receiving/receivings";
+import { type PendingNeedProduct } from "./receivingsApi";
 import { formatSets } from "@renderer/components/features/wholesale/shared/units";
-import { STOCK_CODES } from "@renderer/components/features/wholesale/masterData/masterData";
+import {
+  STOCK_CODES,
+  canonicalStockCode,
+  useProducts,
+} from "@renderer/components/features/wholesale/masterData/masterData";
 import { colorQtyProblem } from "@renderer/components/features/wholesale/shared/shared";
 import {
   formatStoredQuantity,
@@ -47,19 +58,6 @@ import {
   receivedStockCodeProblem,
   type VoucherExpectations,
 } from "./voucherCheckUtils";
-
-/** The colours a product has on the voucher, with no upper limit: a supplier can send more
- *  than was ordered, and that is recorded (and flagged) rather than blocked. */
-function allowedColorsFor(
-  stockCode: string,
-  expected: VoucherExpectations,
-): Record<string, number> | undefined {
-  const colors = expected.colorsByStockCode.get(stockCode.trim().toLowerCase());
-  if (!colors) return undefined;
-  return Object.fromEntries(
-    [...colors.keys()].map((color) => [color, 1_000_000]),
-  );
-}
 
 const CELL_ERR = "[outline:2px_solid_var(--color-error)] [outline-offset:-2px]";
 
@@ -71,6 +69,7 @@ function ColorCell({
   problem,
   allowed,
   remaining,
+  remainingLabel,
   blockedText,
   onChange,
 }: {
@@ -82,6 +81,8 @@ function ColorCell({
   allowed?: Record<string, number>;
   /** Pairs of each colour still to count on the voucher, shown above the colour choices. */
   remaining?: Record<string, number>;
+  /** Optional custom heading for the remaining chips section. */
+  remainingLabel?: string;
   /** When set, the cell says this instead of opening (no product chosen yet). */
   blockedText?: string;
   onChange: (breakdown: string) => void;
@@ -149,6 +150,7 @@ function ColorCell({
               unit="set"
               allowed={allowed}
               remaining={remaining}
+              remainingLabel={remainingLabel}
               className="border-0 bg-transparent p-1.5"
               onChange={onChange}
             />
@@ -166,6 +168,7 @@ function ColorCell({
 
 export interface VoucherProduct {
   stock_code: string;
+  display_stock_code?: string;
   description: string;
   product_group: string;
 }
@@ -186,8 +189,19 @@ function CodeCell({
   problem?: string;
   onPick: (code: string) => void;
 }): React.JSX.Element {
-  const current = products.find(
-    (entry) => entry.stock_code.toLowerCase() === value.trim().toLowerCase(),
+  const uniqueProducts = useMemo(() => {
+    const seen = new Map<string, VoucherProduct>();
+    for (const entry of products) {
+      const key = canonicalStockCode(entry.stock_code).trim().toLowerCase();
+      if (!key || seen.has(key)) continue;
+      seen.set(key, entry);
+    }
+    return Array.from(seen.values());
+  }, [products]);
+  const selectedKey = canonicalStockCode(value).trim().toLowerCase();
+  const current = uniqueProducts.find(
+    (entry) =>
+      canonicalStockCode(entry.stock_code).trim().toLowerCase() === selectedKey,
   );
   return (
     <PopupCell
@@ -195,18 +209,11 @@ function CodeCell({
       problem={problem}
       popupClassName="w-[22rem]"
       display={
-        value.trim() ? (
-          <span className="min-w-0">
-            <span className="font-semibold">{value}</span>
-            {current?.description && (
-              <span className="block break-words text-text-muted">
-                {current.description}
-              </span>
-            )}
-          </span>
-        ) : (
-          <span className="text-text-muted">Choose product</span>
-        )
+        <ProductCell
+          stockCode={value}
+          displayCode={current?.display_stock_code}
+          description={current?.description}
+        />
       }
     >
       {(close) => (
@@ -232,32 +239,245 @@ function CodeCell({
               On this voucher:
             </label>
             <ul className="flex flex-col gap-0.5">
-              {products.map((entry) => (
-                <li key={entry.stock_code}>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onPick(entry.stock_code);
-                      close();
-                    }}
-                    className={cn(
-                      "flex w-full items-baseline gap-2 rounded-lg px-2.5 py-1.5 text-left text-[13px] hover:bg-bg-raised",
-                      entry.stock_code.toLowerCase() ===
-                        value.trim().toLowerCase() &&
-                        "bg-brand-subtle text-brand",
-                    )}
-                  >
-                    <span className="font-semibold">{entry.stock_code}</span>
-                    <span className="truncate text-text-muted">
-                      {entry.description}
-                    </span>
-                  </button>
-                </li>
-              ))}
+              {uniqueProducts.map((entry) => {
+                const entryKey = canonicalStockCode(entry.stock_code)
+                  .trim()
+                  .toLowerCase();
+                return (
+                  <li key={entryKey}>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onPick(entry.stock_code);
+                        close();
+                      }}
+                      className={cn(
+                        "flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[13px] hover:bg-bg-raised",
+                        entryKey === selectedKey &&
+                          "bg-brand-subtle text-brand",
+                      )}
+                    >
+                      <ProductThumbnail
+                        stockCode={entry.stock_code}
+                        size="xs"
+                        clickable={false}
+                      />
+                      <ProductCodeLabel
+                        stockCode={entry.stock_code}
+                        displayCode={entry.display_stock_code}
+                      />
+                      <span className="truncate text-text-muted">
+                        {entry.description}
+                      </span>
+                    </button>
+                  </li>
+                );
+              })}
             </ul>
           </div>
         </div>
       )}
+    </PopupCell>
+  );
+}
+
+/** Rich product selector popup for Standalone Receiving: matches Voucher's Product cell
+ *  and shows remaining needed quantities directly in both the search dropdown and quick-pick list. */
+function StandaloneCodeCell({
+  label,
+  value,
+  pendingNeeds,
+  problem,
+  onPick,
+}: {
+  label: string;
+  value: string;
+  pendingNeeds: PendingNeedProduct[];
+  problem?: string;
+  onPick: (code: string) => void;
+}): React.JSX.Element {
+  const catalogProducts = useProducts();
+
+  const { pendingByCode, catalogByCode, pendingItems } = useMemo(() => {
+    const pMap = new Map<string, PendingNeedProduct>();
+    for (const p of pendingNeeds) {
+      const k = canonicalStockCode(p.stock_code).trim().toLowerCase();
+      if (k) pMap.set(k, p);
+    }
+    const cMap = new Map<string, (typeof catalogProducts)[number]>();
+    for (const c of catalogProducts) {
+      const k = canonicalStockCode(c.stock_code).trim().toLowerCase();
+      if (k && !cMap.has(k)) cMap.set(k, c);
+    }
+    return {
+      pendingByCode: pMap,
+      catalogByCode: cMap,
+      pendingItems: pendingNeeds.filter((p) => p.remaining_pairs > 0),
+    };
+  }, [pendingNeeds, catalogProducts]);
+
+  const selectedKey = canonicalStockCode(value).trim().toLowerCase();
+  const matchedPending = pendingByCode.get(selectedKey);
+  const matchedCatalog = catalogByCode.get(selectedKey);
+  const displayGroups = (
+    matchedCatalog?.product_groups ??
+    (matchedPending?.product_group ? [matchedPending.product_group] : [])
+  ).map((g) => GROUP_LABELS[g as keyof typeof GROUP_LABELS] ?? g);
+
+  return (
+    <PopupCell
+      label={label}
+      problem={problem}
+      popupClassName="w-[26rem]"
+      display={
+        <ProductCell
+          stockCode={value}
+          displayCode={
+            matchedPending?.display_stock_code ?? matchedCatalog?.stock_code
+          }
+          groups={displayGroups}
+          description={
+            matchedCatalog?.description ?? matchedPending?.description ?? ""
+          }
+        />
+      }
+    >
+      {(close) => {
+        const dropdownSuggestions: SuggestionEntry[] = [];
+        const seenCodes = new Set<string>();
+
+        for (const entry of pendingItems) {
+          const upper = entry.stock_code.trim().toUpperCase();
+          if (!upper || seenCodes.has(upper)) continue;
+          seenCodes.add(upper);
+          dropdownSuggestions.push({
+            value: upper,
+            searchText: `${upper} ${entry.display_stock_code} ${entry.description}`,
+            badge: `Need ${formatSets(entry.remaining_pairs, entry.unit_conversions)}`,
+            onSelect: () => {
+              onPick(entry.stock_code);
+              close();
+            },
+            label: (
+              <span className="flex min-w-0 items-center gap-2">
+                <span className="shrink-0 font-mono font-semibold text-text-primary">
+                  {upper}
+                </span>
+                {entry.description && (
+                  <span className="truncate text-xs text-text-muted">
+                    {entry.description}
+                  </span>
+                )}
+              </span>
+            ),
+          });
+        }
+
+        for (const cat of catalogProducts) {
+          const upper = cat.stock_code.trim().toUpperCase();
+          if (!upper || seenCodes.has(upper)) continue;
+          seenCodes.add(upper);
+          dropdownSuggestions.push({
+            value: upper,
+            searchText: [
+              upper,
+              ...(cat.stock_aliases ?? []),
+              cat.description ?? "",
+            ]
+              .filter(Boolean)
+              .join(" "),
+            onSelect: () => {
+              onPick(cat.stock_code);
+              close();
+            },
+            label: (
+              <span className="flex min-w-0 items-center gap-2">
+                <span className="shrink-0 font-mono font-semibold text-text-primary">
+                  {upper}
+                </span>
+                {cat.description && (
+                  <span className="truncate text-xs text-text-muted">
+                    {cat.description}
+                  </span>
+                )}
+              </span>
+            ),
+          });
+        }
+
+        return (
+          <div className="flex flex-col gap-3 p-1">
+            <div>
+              <label className="mb-1.5 block text-xs font-medium text-text-muted">
+                Search or enter stock code:
+              </label>
+              <SuggestInput
+                label="Stock code"
+                placeholder="Search code or description..."
+                suggestions={dropdownSuggestions}
+                bare
+                value={value}
+                onChange={onPick}
+                popupListClassName="max-h-52"
+              />
+            </div>
+
+            {pendingItems.length > 0 && (
+              <div>
+                <div className="mb-1.5 flex items-center justify-between text-xs font-medium text-text-muted">
+                  <span>Still needed</span>
+                  <span>{pendingItems.length} products</span>
+                </div>
+                <ul className="flex max-h-56 flex-col gap-0.5 overflow-y-auto">
+                  {pendingItems.map((entry) => {
+                    const entryKey = canonicalStockCode(entry.stock_code)
+                      .trim()
+                      .toLowerCase();
+                    const isSelected = entryKey === selectedKey;
+                    return (
+                      <li key={entryKey}>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          onClick={() => {
+                            onPick(entry.stock_code);
+                            close();
+                          }}
+                          className={cn(
+                            "h-auto w-full justify-between gap-2 px-2.5 py-1.5 text-left text-[13px] font-normal",
+                            isSelected && "bg-brand-subtle text-brand",
+                          )}
+                        >
+                          <span className="flex min-w-0 items-center gap-2">
+                            <ProductThumbnail
+                              stockCode={entry.stock_code}
+                              size="xs"
+                              clickable={false}
+                            />
+                            <ProductCodeLabel
+                              stockCode={entry.stock_code}
+                              displayCode={entry.display_stock_code}
+                            />
+                            <span className="truncate text-xs text-text-muted">
+                              {entry.description}
+                            </span>
+                          </span>
+                          <span className="shrink-0 rounded bg-brand-subtle px-1.5 py-0.5 font-mono text-[11px] font-semibold text-brand">
+                            {formatSets(
+                              entry.remaining_pairs,
+                              entry.unit_conversions,
+                            )}
+                          </span>
+                        </Button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </div>
+            )}
+          </div>
+        );
+      }}
     </PopupCell>
   );
 }
@@ -273,15 +493,18 @@ export function ReceivingPackagesTable({
   setPackageSearch,
   filteredPackagesWithIndex,
   counted,
-  duplicatePreviousPackage,
   addItem,
   removeItem,
   setStockCode,
   setColorQty,
   onAddPackage,
-  onRemoveLastPackage,
+  onDeletePackage,
   packageBusy = false,
   products,
+  pendingNeeds = [],
+  contained = false,
+  standalone = false,
+  focusPackage = null,
 }: {
   receiving: Receiving;
   /** The same receiving plus whatever was counted for the voucher elsewhere, for the colour checks. */
@@ -298,7 +521,6 @@ export function ReceivingPackagesTable({
   filteredPackagesWithIndex: { pkg: ReceivingPackage; originalIndex: number }[];
   /** Pairs counted so far across all packages. */
   counted: number;
-  duplicatePreviousPackage: (targetIndex: number) => void;
   addItem: (packageIndex: number) => void;
   removeItem: (packageIndex: number, itemIndex: number) => void;
   setStockCode: (
@@ -313,18 +535,66 @@ export function ReceivingPackagesTable({
   ) => void;
   /** Adds an empty package at the end; gives back the new package's id so it can be opened. */
   onAddPackage?: () => Promise<string | undefined>;
-  /** Takes the last package away (only offered while it is empty). */
-  onRemoveLastPackage?: () => Promise<void>;
+  /** Deletes any chosen package after user confirmation, allowing down to 0 packages. */
+  onDeletePackage?: (packageId: string) => Promise<void>;
   /** A package is being added or removed. */
   packageBusy?: boolean;
+  /** Render inside a bounded section card instead of bleeding full-bleed to page edges. */
+  contained?: boolean;
+  /** Standalone Gate Receiving mode: hides voucher mismatch rules and expected denominator. */
+  standalone?: boolean;
+  /** Remaining needed products across open supplier vouchers (shown in standalone product popup & dropdown). */
+  pendingNeeds?: PendingNeedProduct[];
+  /** Optional target package number to focus when deep-linking from a voucher. */
+  focusPackage?: { packageNo: number; nonce: number } | null;
 }): React.JSX.Element {
   const [selectedPackageId, setSelectedPackageId] = useState<string | null>(
     receiving.packages[0]?.package_id ?? null,
   );
+  const [problemsExpanded, setProblemsExpanded] = useState(false);
+  const [packageToDelete, setPackageToDelete] =
+    useState<ReceivingPackage | null>(null);
+  const shouldScrollRef = useRef(false);
+  const lastItemRef = useRef<HTMLTableRowElement | null>(null);
+  const tableScrollRef = useRef<HTMLDivElement | null>(null);
+
+  const selectedReceivingRef = useRef(receiving.receiving_id);
+  const appliedFocusRef = useRef<string | null>(null);
 
   useEffect(() => {
-    setSelectedPackageId(receiving.packages[0]?.package_id ?? null);
-  }, [receiving.receiving_id]);
+    const receivingChanged =
+      selectedReceivingRef.current !== receiving.receiving_id;
+    if (receivingChanged) {
+      selectedReceivingRef.current = receiving.receiving_id;
+      appliedFocusRef.current = null;
+    }
+    const focusKey = focusPackage?.packageNo
+      ? `${receiving.receiving_id}:${focusPackage.packageNo}:${focusPackage.nonce}`
+      : null;
+    if (focusKey && focusKey !== appliedFocusRef.current) {
+      const match = receiving.packages.find(
+        (pkg) => pkg.package_no === focusPackage?.packageNo,
+      );
+      if (match) {
+        appliedFocusRef.current = focusKey;
+        setSelectedPackageId(match.package_id);
+        return;
+      }
+    }
+    setSelectedPackageId((current) => {
+      if (
+        !receivingChanged &&
+        receiving.packages.some((pkg) => pkg.package_id === current)
+      )
+        return current;
+      return receiving.packages[0]?.package_id ?? null;
+    });
+  }, [
+    receiving.receiving_id,
+    focusPackage?.nonce,
+    focusPackage?.packageNo,
+    receiving.packages,
+  ]);
 
   const selectedEntry =
     filteredPackagesWithIndex.find(
@@ -332,33 +602,66 @@ export function ReceivingPackagesTable({
     ) ?? filteredPackagesWithIndex[0];
   const activePackage = selectedEntry?.pkg;
   const activeIndex = selectedEntry?.originalIndex ?? -1;
-  const previousPackage = receiving.packages[activeIndex - 1];
-  const canCopyPrevious = Boolean(
-    activePackage &&
-    !packageHasProducts(activePackage) &&
-    previousPackage &&
-    packageHasProducts(previousPackage),
-  );
+
+  useEffect(() => {
+    if (shouldScrollRef.current) {
+      shouldScrollRef.current = false;
+      if (tableScrollRef.current) {
+        tableScrollRef.current.scrollTop = tableScrollRef.current.scrollHeight;
+      }
+      if (lastItemRef.current) {
+        lastItemRef.current.scrollIntoView({
+          behavior: "smooth",
+          block: "end",
+        });
+        const trigger =
+          lastItemRef.current.querySelector<HTMLButtonElement>("button");
+        trigger?.focus({ preventScroll: true });
+      }
+    }
+  }, [activePackage?.items.length]);
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-3">
-      {allProblems.length > 0 && (
-        <div className="rounded-lg border border-warning/40 bg-warning-subtle/60 px-4 py-2.5">
-          <span className="flex items-center gap-1.5 text-[13px] font-bold text-error">
-            <WarningIcon className="h-3.5 w-3.5" />
-            Does not match the voucher ({allProblems.length})
-          </span>
-          <ul className="mt-1.5 grid max-h-24 gap-x-6 gap-y-1 overflow-y-auto text-[13px] text-text-secondary sm:grid-cols-2 lg:grid-cols-3">
-            {allProblems.map((problem, index) => (
-              <li key={index} className="leading-tight">
-                • {problem}
-              </li>
-            ))}
+      {!standalone && allProblems.length > 0 && (
+        <div className="rounded-lg border border-warning/40 bg-warning-subtle/60 px-4 py-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="flex items-center gap-1.5 text-[13px] font-bold text-error">
+              <WarningIcon className="h-3.5 w-3.5" />
+              Does not match the voucher ({allProblems.length})
+            </span>
+            {allProblems.length > 3 && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() => setProblemsExpanded((open) => !open)}
+                className="h-6 px-2 text-xs font-medium text-text-secondary"
+              >
+                {problemsExpanded
+                  ? "Show less"
+                  : `Show all (${allProblems.length})`}
+              </Button>
+            )}
+          </div>
+          <ul className="mt-1 grid max-h-24 gap-x-6 gap-y-0.5 overflow-y-auto text-xs text-text-secondary sm:grid-cols-2 lg:grid-cols-3">
+            {(problemsExpanded ? allProblems : allProblems.slice(0, 3)).map(
+              (problem, index) => (
+                <li key={index} className="leading-snug">
+                  • {problem}
+                </li>
+              ),
+            )}
           </ul>
         </div>
       )}
 
-      <div className="flex min-h-[380px] flex-1 flex-row -mx-6 -mb-6 overflow-hidden border-t border-border bg-bg-base">
+      <div
+        className={cn(
+          "flex flex-row overflow-hidden border-t border-border bg-bg-base",
+          contained ? "h-[430px]" : "min-h-[380px] flex-1 -mx-6 -mb-6",
+        )}
+      >
         <aside className="flex min-h-0 max-h-none w-60 shrink-0 flex-col border-r border-border bg-bg-subtle sm:w-72">
           <div className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-border/80 bg-bg-base px-3">
             <div className="flex items-center gap-2">
@@ -405,13 +708,10 @@ export function ReceivingPackagesTable({
               const isSelected = pkg.package_id === activePackage?.package_id;
               const hasProducts = packageHasProducts(pkg);
               return (
-                <button
+                <div
                   key={pkg.package_id}
-                  type="button"
-                  onClick={() => setSelectedPackageId(pkg.package_id)}
-                  aria-current={isSelected ? "true" : undefined}
                   className={cn(
-                    "relative flex w-full items-center justify-between gap-2 px-4 py-2.5 text-left transition-colors",
+                    "group relative flex w-full items-center gap-1 pr-2 transition-colors",
                     isSelected
                       ? "bg-brand-subtle text-text-primary"
                       : "text-text-primary hover:bg-bg-base",
@@ -423,28 +723,48 @@ export function ReceivingPackagesTable({
                       className="absolute left-0 top-1/2 h-6 w-1 -translate-y-1/2 rounded-r-full bg-brand"
                     />
                   )}
-                  <span className="flex min-w-0 items-center gap-2">
-                    <span
-                      className={cn(
-                        "h-2.5 w-2.5 shrink-0 rounded-full",
-                        hasProducts ? "bg-success" : "bg-border-strong",
-                      )}
-                    />
-                    <span className="truncate font-mono text-[13px] font-semibold">
-                      Package #{pkg.package_no}
+                  <button
+                    type="button"
+                    onClick={() => setSelectedPackageId(pkg.package_id)}
+                    aria-current={isSelected ? "true" : undefined}
+                    className="flex min-w-0 flex-1 items-center justify-between gap-2 py-2.5 pl-4 pr-1 text-left"
+                  >
+                    <span className="flex min-w-0 items-center gap-2">
+                      <span
+                        className={cn(
+                          "h-2.5 w-2.5 shrink-0 rounded-full",
+                          hasProducts ? "bg-success" : "bg-border-strong",
+                        )}
+                      />
+                      <span className="truncate font-mono text-[13px] font-semibold">
+                        Package #{pkg.package_no}
+                      </span>
                     </span>
-                  </span>
-                  <span className="shrink-0 text-right text-[13px] text-text-muted">
-                    {hasProducts
-                      ? `${pkg.items.length} ${pkg.items.length === 1 ? "product" : "products"} · ${formatSets(packagePairs(pkg))}`
-                      : "Not counted"}
-                  </span>
-                </button>
+                    <span className="shrink-0 text-right font-mono text-xs text-text-muted">
+                      {hasProducts
+                        ? formatSets(packagePairs(pkg))
+                        : "Not counted"}
+                    </span>
+                  </button>
+                  {onDeletePackage && (
+                    <IconButton
+                      label={`Delete Package #${pkg.package_no}`}
+                      size="sm"
+                      disabled={packageBusy}
+                      onClick={() => setPackageToDelete(pkg)}
+                      className="shrink-0 opacity-60 transition-opacity group-hover:opacity-100 hover:bg-error-subtle hover:text-error"
+                    >
+                      <TrashIcon className="h-3.5 w-3.5" />
+                    </IconButton>
+                  )}
+                </div>
               );
             })}
             {filteredPackagesWithIndex.length === 0 && (
               <p className="p-4 text-center text-[13px] text-text-muted">
-                No package matches that search.
+                {receiving.packages.length === 0
+                  ? "No packages yet."
+                  : "No package matches that search."}
               </p>
             )}
           </div>
@@ -452,10 +772,16 @@ export function ReceivingPackagesTable({
           <div className="flex h-12 shrink-0 items-center justify-between border-t border-border/80 bg-bg-base px-3 text-[13px]">
             <span className="text-text-muted">Total counted</span>
             <span className="font-mono font-semibold text-text-primary">
-              <span className={cn(counted > expectedPairs && "text-error")}>
-                {formatSets(counted)}
-              </span>{" "}
-              / {formatSets(expectedPairs)}
+              {standalone ? (
+                formatSets(counted)
+              ) : (
+                <>
+                  <span className={cn(counted > expectedPairs && "text-error")}>
+                    {formatSets(counted)}
+                  </span>{" "}
+                  / {formatSets(expectedPairs)}
+                </>
+              )}
             </span>
           </div>
         </aside>
@@ -464,50 +790,29 @@ export function ReceivingPackagesTable({
           {activePackage ? (
             <>
               <div className="flex h-12 shrink-0 flex-wrap items-center justify-between gap-3 border-b border-border bg-bg-subtle/20 px-4 sm:px-5">
-                <div className="flex min-w-0 items-center gap-3">
+                <div className="flex min-w-0 items-center gap-2.5">
                   <PackageIcon className="h-4 w-4 shrink-0 text-text-muted" />
                   <h3 className="min-w-0 font-mono text-[13px] font-bold text-text-primary">
                     Package #{activePackage.package_no}
                   </h3>
-                  <p className="shrink-0 text-[13px] text-text-muted">
-                    {packageHasProducts(activePackage)
-                      ? `${activePackage.items.length} ${activePackage.items.length === 1 ? "product" : "products"} · ${formatSets(packagePairs(activePackage))}`
-                      : "No products yet"}
-                  </p>
+                  <span
+                    className={cn(
+                      "rounded-full px-2 py-0.5 text-[11px] font-medium",
+                      packageHasProducts(activePackage)
+                        ? "bg-success-subtle text-success"
+                        : "bg-bg-subtle text-text-muted",
+                    )}
+                  >
+                    {packageHasProducts(activePackage) ? "Counted" : "Empty"}
+                  </span>
                 </div>
                 <div className="flex items-center gap-2">
-                  {canCopyPrevious && (
-                    <Button
-                      variant="secondary"
-                      size="sm"
-                      onClick={() => duplicatePreviousPackage(activeIndex)}
-                      className="h-8 gap-1.5 text-[13px]"
-                      title="Copy products and colors from the previous package"
-                    >
-                      <CopyIcon className="h-3.5 w-3.5" />
-                      Copy previous
-                    </Button>
-                  )}
-                  {onRemoveLastPackage &&
-                    activeIndex === receiving.packages.length - 1 &&
-                    receiving.packages.length > 1 &&
-                    activePackage.items.length === 0 &&
-                    !activePackage.opened && (
-                      <Button
-                        variant="secondary"
-                        size="sm"
-                        disabled={packageBusy}
-                        onClick={() => void onRemoveLastPackage()}
-                        className="h-8 gap-1.5 text-[13px]"
-                        title="Take this empty package away"
-                      >
-                        <TrashIcon className="h-3.5 w-3.5" />
-                        Remove package
-                      </Button>
-                    )}
                   <Button
                     size="sm"
-                    onClick={() => addItem(activeIndex)}
+                    onClick={() => {
+                      shouldScrollRef.current = true;
+                      addItem(activeIndex);
+                    }}
                     className="h-7 gap-1 px-2.5 text-[13px]"
                     title="Add a product to this package"
                   >
@@ -517,7 +822,10 @@ export function ReceivingPackagesTable({
                 </div>
               </div>
 
-              <div className="min-h-0 flex-1 overflow-auto px-3 pt-3 sm:px-4">
+              <div
+                ref={tableScrollRef}
+                className="min-h-0 flex-1 overflow-auto px-3 pt-3 sm:px-4"
+              >
                 {activePackage.items.length === 0 ? (
                   <div className="m-4 flex min-h-44 flex-col items-center justify-center rounded-lg border border-dashed border-border bg-bg-subtle/20 p-6 text-center">
                     <p className="text-[13px] font-medium text-text-primary">
@@ -547,29 +855,58 @@ export function ReceivingPackagesTable({
                     </Thead>
                     <Tbody>
                       {activePackage.items.map((item, itemIndex) => {
-                        const codeProblem = receivedStockCodeProblem(
-                          item.stock_code,
-                          expected,
-                        );
-                        const colorProblem =
-                          colorQtyProblem(item.color_breakdown) ??
-                          receivedColorProblem(
-                            item.stock_code,
-                            item.color_breakdown,
-                            expected,
-                          ) ??
-                          receivedColorQuantityProblem(
-                            item.stock_code,
-                            checkedReceiving,
-                            expected,
-                          );
+                        const canonKey = canonicalStockCode(item.stock_code)
+                          .trim()
+                          .toLowerCase();
+                        const standaloneRemainingColors =
+                          standalone && canonKey
+                            ? pendingNeeds.find(
+                                (entry) =>
+                                  canonicalStockCode(entry.stock_code)
+                                    .trim()
+                                    .toLowerCase() === canonKey,
+                              )?.remaining_colors
+                            : undefined;
+                        const codeProblem = standalone
+                          ? null
+                          : receivedStockCodeProblem(item.stock_code, expected);
+                        const colorProblem = standalone
+                          ? colorQtyProblem(item.color_breakdown)
+                          : (colorQtyProblem(item.color_breakdown) ??
+                            receivedColorProblem(
+                              item.stock_code,
+                              item.color_breakdown,
+                              expected,
+                            ) ??
+                            receivedColorQuantityProblem(
+                              item.stock_code,
+                              checkedReceiving,
+                              expected,
+                            ));
 
                         return (
-                          <Tr key={item.item_id}>
+                          <Tr
+                            key={item.item_id}
+                            ref={
+                              itemIndex === activePackage.items.length - 1
+                                ? lastItemRef
+                                : undefined
+                            }
+                          >
                             <Td className="text-center font-mono text-[13px] text-text-muted">
                               {itemIndex + 1}
                             </Td>
-                            {products && products.length > 0 ? (
+                            {standalone ? (
+                              <StandaloneCodeCell
+                                label={`Stock code ${itemIndex + 1}`}
+                                value={item.stock_code}
+                                pendingNeeds={pendingNeeds}
+                                problem={codeProblem ?? undefined}
+                                onPick={(code) =>
+                                  setStockCode(activeIndex, itemIndex, code)
+                                }
+                              />
+                            ) : products && products.length > 0 ? (
                               <CodeCell
                                 label={`Stock code ${itemIndex + 1}`}
                                 value={item.stock_code}
@@ -602,21 +939,26 @@ export function ReceivingPackagesTable({
                               value={item.color_breakdown}
                               unit={item.unit}
                               problem={colorProblem ?? undefined}
-                              allowed={
-                                products && products.length > 0
-                                  ? allowedColorsFor(item.stock_code, expected)
-                                  : undefined
-                              }
                               remaining={
-                                products && products.length > 0
-                                  ? remainingColorPairs(
-                                      item.stock_code,
-                                      checkedReceiving,
-                                      expected,
-                                    )
-                                  : undefined
+                                standalone
+                                  ? standaloneRemainingColors &&
+                                    Object.keys(standaloneRemainingColors)
+                                      .length > 0
+                                    ? standaloneRemainingColors
+                                    : undefined
+                                  : products && products.length > 0
+                                    ? remainingColorPairs(
+                                        item.stock_code,
+                                        checkedReceiving,
+                                        expected,
+                                      )
+                                    : undefined
+                              }
+                              remainingLabel={
+                                standalone ? "Left to receive:" : undefined
                               }
                               blockedText={
+                                !standalone &&
                                 products &&
                                 products.length > 0 &&
                                 !item.stock_code.trim()
@@ -628,8 +970,13 @@ export function ReceivingPackagesTable({
                               }
                             />
                             <Td className="h-px !p-0 text-right align-top">
-                              <div className="flex h-full min-h-8 items-center justify-end px-3.5 font-mono text-[13px] font-bold text-text-primary">
-                                {formatStoredQuantity(item.quantity, item.unit)}
+                              <div className="flex h-full min-h-8 items-center justify-end px-3.5 py-1">
+                                <span className="font-mono text-[13px] font-bold text-text-primary">
+                                  {formatStoredQuantity(
+                                    item.quantity,
+                                    item.unit,
+                                  )}
+                                </span>
                               </div>
                             </Td>
                             <Td className="!p-0 text-center align-middle">
@@ -663,12 +1010,63 @@ export function ReceivingPackagesTable({
               </div>
             </>
           ) : (
-            <div className="flex min-h-60 flex-1 items-center justify-center p-6 text-center text-[13px] text-text-muted">
-              Select a package from the list to view its products.
+            <div className="flex min-h-60 flex-1 flex-col items-center justify-center gap-3 p-6 text-center text-[13px] text-text-muted">
+              <span>
+                {receiving.packages.length === 0
+                  ? "No packages recorded yet."
+                  : "Select a package from the list to view its products."}
+              </span>
+              {receiving.packages.length === 0 && onAddPackage && (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  loading={packageBusy}
+                  onClick={() =>
+                    void onAddPackage().then((id) => {
+                      if (id) setSelectedPackageId(id);
+                    })
+                  }
+                  className="gap-1.5"
+                >
+                  <PlusIcon className="h-3.5 w-3.5" />
+                  Add package
+                </Button>
+              )}
             </div>
           )}
         </main>
       </div>
+
+      <ConfirmDialog
+        isOpen={packageToDelete !== null}
+        title={
+          packageToDelete
+            ? `Delete Package #${packageToDelete.package_no}?`
+            : "Delete package?"
+        }
+        message={
+          packageToDelete
+            ? packageHasProducts(packageToDelete)
+              ? `Package #${packageToDelete.package_no} has ${packageToDelete.items.length} ${packageToDelete.items.length === 1 ? "product" : "products"} (${formatSets(packagePairs(packageToDelete))}). Deleting it will remove those counted items and renumber any remaining packages.`
+              : `Delete empty Package #${packageToDelete.package_no}? Any remaining packages will be renumbered.`
+            : ""
+        }
+        confirmLabel="Delete package"
+        confirmVariant="destructive"
+        loading={packageBusy}
+        onCancel={() => {
+          if (!packageBusy) setPackageToDelete(null);
+        }}
+        onConfirm={async () => {
+          if (!packageToDelete || !onDeletePackage) return;
+          try {
+            await onDeletePackage(packageToDelete.package_id);
+            setPackageToDelete(null);
+          } catch {
+            // Toast already shown by handler; keep dialog open or let user retry/cancel
+          }
+        }}
+      />
     </div>
   );
 }

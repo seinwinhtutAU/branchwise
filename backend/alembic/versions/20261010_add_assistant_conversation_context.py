@@ -14,24 +14,36 @@ depends_on = None
 
 
 def upgrade() -> None:
-    op.add_column("assistant_conversations", sa.Column("archived_at", sa.DateTime(), nullable=True))
-    op.add_column(
-        "assistant_conversations",
+    # Some early desktop builds added these columns directly through metadata while
+    # leaving Alembic at the previous revision.  Inspect first so upgrading that
+    # database is safe instead of failing on an already-present column.
+    bind = op.get_bind()
+    inspector = sa.inspect(bind)
+    columns = {column["name"] for column in inspector.get_columns("assistant_conversations")}
+    additions = (
+        sa.Column("archived_at", sa.DateTime(), nullable=True),
         sa.Column("context_branch_id", sa.String(36), sa.ForeignKey("branches.id"), nullable=True),
+        sa.Column("context_date_from", sa.Date(), nullable=True),
+        sa.Column("context_date_to", sa.Date(), nullable=True),
+        sa.Column("context_page", sa.String(120), nullable=True),
     )
-    op.add_column("assistant_conversations", sa.Column("context_date_from", sa.Date(), nullable=True))
-    op.add_column("assistant_conversations", sa.Column("context_date_to", sa.Date(), nullable=True))
-    op.add_column("assistant_conversations", sa.Column("context_page", sa.String(120), nullable=True))
-    op.create_index(
-        "ix_assistant_conversations_user_id_archived_at_updated_at",
-        "assistant_conversations",
-        ["user_id", "archived_at", "updated_at"],
-    )
-    op.create_index(
-        "ix_assistant_conversations_context_branch_id",
-        "assistant_conversations",
-        ["context_branch_id"],
-    )
+    for column in additions:
+        if column.name not in columns:
+            op.add_column("assistant_conversations", column)
+
+    indexes = {index["name"] for index in sa.inspect(bind).get_indexes("assistant_conversations")}
+    if "ix_assistant_conversations_user_id_archived_at_updated_at" not in indexes:
+        op.create_index(
+            "ix_assistant_conversations_user_id_archived_at_updated_at",
+            "assistant_conversations",
+            ["user_id", "archived_at", "updated_at"],
+        )
+    if "ix_assistant_conversations_context_branch_id" not in indexes:
+        op.create_index(
+            "ix_assistant_conversations_context_branch_id",
+            "assistant_conversations",
+            ["context_branch_id"],
+        )
 
 
 def downgrade() -> None:

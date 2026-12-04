@@ -1,8 +1,9 @@
 import React, { useState } from "react";
 import { useToast } from "@renderer/lib/useToast";
 import { Button } from "@renderer/components/ui/Button";
+import { PlusIcon } from "@renderer/components/ui/icons";
 import { addProduct, useStockCodes } from "../masterData/masterData";
-import { type ProductGroup } from "./products";
+import { legacyProductGroup } from "./products";
 
 /**
  * Shown at the bottom of a product cell's popup when the stock code typed is not in the
@@ -12,10 +13,12 @@ import { type ProductGroup } from "./products";
 export function AddProductRow({
   code,
   group,
+  groups,
   description,
 }: {
   code: string;
-  group: ProductGroup;
+  group: string;
+  groups?: string[];
   description: string;
 }): React.JSX.Element | null {
   const showToast = useToast();
@@ -25,13 +28,22 @@ export function AddProductRow({
   if (!wanted || codes.some((known) => known.toUpperCase() === wanted))
     return null;
 
+  const resolvedGroups = (groups ?? (group.trim() ? [group.trim()] : [])).filter(Boolean);
+  const hasGroup = resolvedGroups.length > 0;
+
   async function add(): Promise<void> {
+    if (busy) return;
+    if (!hasGroup) {
+      showToast("error", "Please select a product group above before adding.");
+      return;
+    }
     setBusy(true);
     try {
       await addProduct({
         stock_code: wanted,
         description: description.trim(),
-        product_group: group,
+        product_group: legacyProductGroup(resolvedGroups[0]),
+        product_groups: resolvedGroups,
         default_unit: "set",
       });
       showToast("success", `${wanted} added to the product list.`);
@@ -46,24 +58,24 @@ export function AddProductRow({
   }
 
   return (
-    <div className="flex items-center justify-between gap-2 rounded-md bg-bg-subtle px-2.5 py-1.5 text-xs text-text-secondary">
-      <span>
-        <span className="font-semibold text-text-primary">{wanted}</span> is not
-        in the product list yet.
-      </span>
+    <div className="flex items-center justify-end gap-2">
       <Button
         size="sm"
-        variant="secondary"
+        variant="primary"
         loading={busy}
-        disabled={busy || !description.trim()}
+        disabled={busy || !description.trim() || !hasGroup}
         onClick={() => void add()}
+        className="gap-1.5"
         title={
-          description.trim()
-            ? undefined
-            : "Fill in the description first, it is saved with the product."
+          !hasGroup
+            ? "Pick a product group above first."
+            : !description.trim()
+              ? "Fill in the description first, it is saved with the product."
+              : undefined
         }
       >
-        Add to product list
+        <PlusIcon className="h-3.5 w-3.5" />
+        Add product
       </Button>
     </div>
   );

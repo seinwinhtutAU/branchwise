@@ -12,7 +12,6 @@ import {
   isForeignCurrency,
   previewKyatAmount,
 } from "@renderer/components/features/wholesale/shared/currency";
-import { formatKyat } from "@renderer/components/features/wholesale/shared/shared";
 import { CELL, CELL_TD } from "./cellStyles";
 
 export interface MoneyFields {
@@ -25,7 +24,9 @@ export interface MoneyFields {
 
 /** The three money cells of a payment or cost row: Amount (Baht), Rate, Amount (Ks).
  *  A row is in Baht when an amount is typed in the first cell; its Kyat figure is then
- *  worked out from the rate. Without a Baht amount, the Kyat cell is typed directly. */
+ *  worked out from the rate. Without a Baht amount, the Kyat cell is typed directly.
+ *  When Baht is filled, the Kyat cell can still be edited directly, which recalculates
+ *  the effective exchange rate. */
 export function MoneyCells({
   value,
   label,
@@ -58,7 +59,7 @@ export function MoneyCells({
       });
       return;
     }
-    const original = Number(digits) || 0;
+    const original = numberOfText(digits);
     const rate = value.exchange_rate ?? todayRate;
     onChange({
       currency_code: foreignCode,
@@ -69,22 +70,74 @@ export function MoneyCells({
   }
 
   function setRate(text: string): void {
-    const rate = numberOfText(cleanDecimal(text));
+    const digits = cleanDecimal(text);
+    if (digits === "") {
+      onChange({
+        currency_code: foreignCode,
+        original_amount: value.original_amount ?? 0,
+        exchange_rate: null,
+        amount: 0,
+      });
+      return;
+    }
+    const rate = numberOfText(digits);
+    const original = value.original_amount ?? 0;
     onChange({
       currency_code: foreignCode,
-      original_amount: value.original_amount ?? 0,
+      original_amount: original,
       exchange_rate: rate,
-      amount: previewKyatAmount(value.original_amount ?? 0, rate),
+      amount: previewKyatAmount(original, rate),
     });
+  }
+
+  function setKyat(text: string): void {
+    const digits = cleanDecimal(text);
+    if (digits === "") {
+      if (foreign) {
+        onChange({
+          ...value,
+          amount: 0,
+        });
+      } else {
+        onChange({
+          amount: 0,
+          currency_code: DEFAULT_CURRENCY,
+          original_amount: null,
+          exchange_rate: null,
+        });
+      }
+      return;
+    }
+    const nextAmount = numberOfText(digits);
+    if (foreign) {
+      const original = value.original_amount ?? 0;
+      let nextRate = value.exchange_rate;
+      if (original > 0 && nextAmount > 0) {
+        nextRate = Math.round((nextAmount / original) * 10000) / 10000;
+      }
+      onChange({
+        currency_code: foreignCode,
+        original_amount: original,
+        exchange_rate: nextRate,
+        amount: nextAmount,
+      });
+    } else {
+      onChange({
+        amount: nextAmount,
+        currency_code: DEFAULT_CURRENCY,
+        original_amount: null,
+        exchange_rate: null,
+      });
+    }
   }
 
   return (
     <>
       <Td className={CELL_TD}>
         <CellInput
-          label={`${label} amount in Baht`}
+          label={`${label} amount in THB`}
           placeholder=""
-          suffix="฿"
+          suffix="THB"
           decimal
           maxDecimals={2}
           value={foreign ? String(value.original_amount ?? "") : ""}
@@ -106,66 +159,72 @@ export function MoneyCells({
       ) : (
         <Td className="text-right text-[13px] text-text-muted">—</Td>
       )}
-      {foreign ? (
-        <Td className="text-right font-mono text-[13px] font-semibold text-text-primary">
-          {formatKyat(value.amount)}
-        </Td>
-      ) : (
-        <Td className={CELL_TD}>
-          <div
-            ref={kyatCell}
-            onFocusCapture={() => setFocused(true)}
-            onBlurCapture={() => setFocused(false)}
+      <Td className={CELL_TD}>
+        <div
+          ref={kyatCell}
+          onFocusCapture={() => setFocused(true)}
+          onBlurCapture={() => setFocused(false)}
+        >
+          <CellInput
+            label={`${label} amount in MMK`}
+            placeholder="0"
+            decimal
+            maxDecimals={2}
+            suffix="MMK"
+            value={
+              value.amount || value.amount === 0 ? String(value.amount) : ""
+            }
+            onChange={setKyat}
+            className={cn(CELL, "text-right font-mono")}
+          />
+        </div>
+        {focused && hint && value.amount !== hint.price && (
+          <FloatingLayer
+            anchorRef={kyatCell}
+            align="right"
+            className="w-72 max-w-[calc(100vw-1rem)] rounded-2xl border border-border/80 bg-bg-base p-3.5 text-left shadow-2xl ring-1 ring-black/[0.08] dark:ring-white/[0.12] animate-fade-in"
           >
-            <CellInput
-              label={`${label} amount in Kyat`}
-              placeholder="0"
-              decimal
-              maxDecimals={2}
-              suffix="Ks"
-              value={String(value.amount || "")}
-              onChange={(next) =>
-                onChange({
-                  amount: Number(next) || 0,
-                  currency_code: DEFAULT_CURRENCY,
-                  original_amount: null,
-                  exchange_rate: null,
-                })
-              }
-              className={cn(CELL, "text-right font-mono")}
-            />
-          </div>
-          {focused && hint && value.amount !== hint.price && (
-            <FloatingLayer
-              anchorRef={kyatCell}
-              align="right"
-              className="w-72 max-w-[calc(100vw-1rem)] rounded-xl border border-border bg-bg-base p-3 text-left shadow-xl animate-fade-in"
-            >
-              {/* mouse down would take the focus off the price and close this before the click lands */}
-              <div onMouseDown={(event) => event.preventDefault()}>
-                <div className="text-[13px] font-semibold text-text-primary">
+            {/* mouse down would take the focus off the price and close this before the click lands */}
+            <div onMouseDown={(event) => event.preventDefault()}>
+              <div className="border-b border-border/60 pb-2 mb-2.5">
+                <div className="text-[13px] font-bold text-text-primary">
                   {hint.title}
                 </div>
                 <p className="mt-0.5 text-xs text-text-muted">{hint.note}</p>
-                <button
-                  type="button"
-                  onClick={() =>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  if (
+                    foreign &&
+                    value.original_amount &&
+                    value.original_amount > 0
+                  ) {
+                    const nextRate =
+                      Math.round((hint.price / value.original_amount) * 10000) /
+                      10000;
+                    onChange({
+                      ...value,
+                      amount: hint.price,
+                      exchange_rate: nextRate,
+                    });
+                  } else {
                     onChange({
                       amount: hint.price,
                       currency_code: DEFAULT_CURRENCY,
                       original_amount: null,
                       exchange_rate: null,
-                    })
+                    });
                   }
-                  className="mt-2 text-xs font-semibold text-brand hover:underline"
-                >
-                  Use this price
-                </button>
-              </div>
-            </FloatingLayer>
-          )}
-        </Td>
-      )}
+                }}
+                className="mt-2 text-xs font-semibold text-brand hover:underline"
+              >
+                Use this price
+              </button>
+            </div>
+          </FloatingLayer>
+        )}
+      </Td>
     </>
   );
 }

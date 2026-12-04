@@ -11,24 +11,34 @@ export function DirectoryRow({
   address,
   countLabel,
   highlight,
+  highlightTone = "brand",
 }: {
   name: string;
   selected: boolean;
   inactive: boolean;
   onSelect: () => void;
-  /** What is owed, or "Paid", on the right of the name. */
+  /** What is owed on the right of the name. */
   trailing: React.ReactNode;
   address: string;
   countLabel: string;
-  /** A short line in the brand colour under the row, when something needs doing. */
+  /** A short line under the row showing current status or matched stock codes. */
   highlight?: string | null;
+  highlightTone?: "brand" | "warning" | "muted";
 }): React.JSX.Element {
   return (
     <div
       data-explain=""
+      role="button"
+      tabIndex={0}
       onClick={onSelect}
+      onKeyDown={(e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          onSelect();
+        }
+      }}
       className={cn(
-        "group relative cursor-pointer space-y-1 px-3.5 py-4 text-xs transition-colors",
+        "group relative cursor-pointer space-y-1 px-3.5 py-4 text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-brand",
         selected ? "bg-brand-subtle" : "hover:bg-brand-subtle",
         inactive && "opacity-60",
       )}
@@ -65,7 +75,16 @@ export function DirectoryRow({
         <span>{countLabel}</span>
       </div>
       {highlight && (
-        <div className="pt-0.5 text-[11px] font-semibold text-brand">
+        <div
+          className={cn(
+            "pt-0.5 text-[11px] font-semibold",
+            highlightTone === "warning"
+              ? "text-warning"
+              : highlightTone === "muted"
+                ? "text-text-secondary"
+                : "text-brand",
+          )}
+        >
           {highlight}
         </div>
       )}

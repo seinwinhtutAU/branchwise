@@ -3,7 +3,7 @@ import { ColorQuantityChips } from "./ColorQuantityChips";
 import { colorQtyPairs } from "./shared";
 import {
   PAIRS_PER,
-  formatSets,
+  formatTotalSets,
   type Unit,
   type UnitConversions,
 } from "./units";
@@ -26,7 +26,7 @@ export function ChipsWithTotal({
   direction?: "in" | "out";
 }): React.JSX.Element {
   return (
-    <div className="flex flex-col gap-1">
+    <div className="flex flex-col gap-1.5 py-1">
       <ColorQuantityChips
         breakdown={breakdown}
         unit={unit}
@@ -44,7 +44,7 @@ export function ChipsWithTotal({
           }
         >
           {direction === "in" ? "+" : direction === "out" ? "−" : ""}
-          {formatSets(
+          {formatTotalSets(
             totalPairs ??
               colorQtyPairs(breakdown, unit, conversions ?? PAIRS_PER),
             conversions,

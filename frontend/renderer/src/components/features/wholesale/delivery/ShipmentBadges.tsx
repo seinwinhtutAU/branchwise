@@ -11,7 +11,6 @@ import {
   TrashIcon,
 } from "@renderer/components/ui/icons";
 import { onlyDigits } from "@renderer/components/features/wholesale/shared/shared";
-import {} from "@renderer/components/features/wholesale/shared/api";
 import {
   type Shipment,
   type ShipmentStatus,

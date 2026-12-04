@@ -1,6 +1,7 @@
 from collections.abc import Generator
+import time
 
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event, exc
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.config import get_settings
@@ -43,15 +44,29 @@ engine_kwargs = (
     if is_sqlite
     # pool_size/max_overflow/pool_timeout were previously left at SQLAlchemy's defaults
     # (5/10/30s) implicitly. Made explicit here for the same reason as everything else on
-    # this engine — this is a small team behind Neon's pooled (PgBouncer, transaction-mode)
-    # endpoint, which already does the heavy connection multiplexing; the app's own pool
-    # only needs to cover this single uvicorn process's own concurrent requests, so the
-    # values below are the same numbers SQLAlchemy would have picked anyway, just written
-    # down on purpose instead of left to a default nobody chose.
-    else {"pool_pre_ping": True, "pool_recycle": 300, "pool_size": 5, "max_overflow": 10, "pool_timeout": 30}
+    # Steady-state pool sized for concurrent Retail/Wholesale/Grocery requests on Neon
+    # PgBouncer without triggering 750ms+ overflow cold-connects. Pre-ping is gated to
+    # connections idle > 30s (below) so warm requests skip the extra WAN SELECT 1 RTT.
+    else {"pool_pre_ping": False, "pool_recycle": 300, "pool_size": 15, "max_overflow": 10, "pool_timeout": 30}
 )
 
 engine = create_engine(settings.database_url, connect_args=connect_args, **engine_kwargs)
+
+if not is_sqlite:
+    @event.listens_for(engine, "checkin")
+    def _mark_pool_checkin(_dbapi_conn, connection_record) -> None:
+        connection_record.info["last_checkin"] = time.monotonic()
+
+    @event.listens_for(engine, "checkout")
+    def _ping_if_idle(dbapi_conn, connection_record, _connection_proxy) -> None:
+        last_checkin = connection_record.info.get("last_checkin")
+        if last_checkin is not None and (time.monotonic() - last_checkin) > 30.0:
+            try:
+                cursor = dbapi_conn.cursor()
+                cursor.execute("SELECT 1")
+                cursor.close()
+            except Exception as err:
+                raise exc.DisconnectionError() from err
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 
 

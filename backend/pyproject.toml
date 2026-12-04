@@ -1,7 +1,7 @@
 [project]
 name = "branchwise-backend"
 version = "0.1.0"
-description = "branchwise-app2 FastAPI backend"
+description = "BranchWise FastAPI backend"
 requires-python = ">=3.11"
 dependencies = [
   "fastapi>=0.115",
@@ -37,3 +37,8 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["app"]
+
+[tool.pytest.ini_options]
+markers = [
+  "no_grocery_auth: opt out of automatic grocery authentication override in tests",
+]

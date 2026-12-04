@@ -5,6 +5,7 @@ import type { WholesaleSummaryData } from "./monitoringApi";
 import { OpenSummary } from "./OpenSummary";
 import { PeriodSummary } from "./PeriodSummary";
 import { StockBoard } from "./StockBoard";
+import { DashboardError, DashboardLoading } from "./dashboardParts";
 import { type WholesaleDashboardDrilldown } from "@renderer/components/features/wholesale/shared/dashboardDrilldown";
 
 /** The wholesale Dashboard's Summary: money KPIs (open now) or period figures, then stock. The
@@ -13,13 +14,17 @@ import { type WholesaleDashboardDrilldown } from "@renderer/components/features/
 export function WholesaleSummaryDashboard({
   session,
   summaryData,
+  summaryIsError,
+  onRetrySummary,
   scope,
   window,
   onSelectTab,
   onOpenDrilldown,
 }: {
   session: Session;
-  summaryData: WholesaleSummaryData;
+  summaryData: WholesaleSummaryData | undefined;
+  summaryIsError?: boolean;
+  onRetrySummary?: () => Promise<void>;
   scope: DashboardScope;
   window: DashboardWindow;
   onSelectTab: (tab: "revenue" | "cost" | "inventory" | "customer") => void;
@@ -44,18 +49,20 @@ export function WholesaleSummaryDashboard({
           >
             Current inventory
           </h2>
-          <p className="text-xs text-text-muted">
-            The stock position today. It remains current even when you choose a
-            period.
-          </p>
         </div>
-        <StockBoard
-          data={summaryData}
-          onOpenInventory={() => onSelectTab("inventory")}
-          onOpenStockStage={(filter) =>
-            onOpenDrilldown({ section: "products", filter })
-          }
-        />
+        {summaryData ? (
+          <StockBoard
+            data={summaryData}
+            onOpenInventory={() => onSelectTab("inventory")}
+            onOpenStockStage={(filter) =>
+              onOpenDrilldown({ section: "products", filter })
+            }
+          />
+        ) : summaryIsError && onRetrySummary ? (
+          <DashboardError title="Current inventory" reload={onRetrySummary} />
+        ) : (
+          <DashboardLoading tiles={5} />
+        )}
       </section>
     </div>
   );

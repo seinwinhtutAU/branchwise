@@ -33,10 +33,17 @@ function isWholesaleExport(url: string): boolean {
   return /\/api\/wholesale\/export(?:\?|$)/.test(url);
 }
 
-// These reads can build several dashboard aggregates from a cold database/cache, so
-// the ordinary 15-second limit can fail on the first visit even though a retry works.
-function isHeavyRead(url: string): boolean {
-  return /\/api\/(dashboard\/overview|warnings|wholesale\/(monitoring|dashboard))(?:\/|\?|$)/.test(
+// These reads can aggregate large historical/multi-branch datasets from cold cache, so
+// they need the 90s timeout instead of failing at 15s on a cold database.
+export function isHeavyRead(url: string): boolean {
+  return /\/api\/(dashboard\/(alerts-summary|overview|summary|all-summary|revenue|all-revenue|cost|all-cost|inventory|all-inventory|customer|all-customer)|warnings|purchasing|inventory\/(low-stock|dead-stock|aged-stock)|imports\/(completeness|freshness|health)|wholesale\/(monitoring|dashboard))(?:\/|\?|$)/.test(
+    url,
+  );
+}
+
+/** Lightweight O(1) endpoints whose RTT reflects link quality rather than heavy SQL compute. */
+export function isLinkLatencySample(url: string): boolean {
+  return /\/api\/(health(?:\/db)?|me|settings|branches|imports\/data-version|wholesale\/monitoring\/data-version)(?:\?|$)/.test(
     url,
   );
 }
@@ -196,9 +203,17 @@ export function installNetworkResilience(): () => void {
           ...requestInit,
           signal: timeout.signal,
         });
-        // An HTTP response confirms the connection worked, even when it is an error.
-        reportRequestSuccess(Date.now() - startedAt);
-        if (isRead) void saveOfflineRead(url, response.clone());
+        const durationMs = Date.now() - startedAt;
+        // Only lightweight O(1) endpoints reflect link latency rather than heavy SQL compute;
+        // any non-5xx response still proves recovery if currently offline.
+        if (response.status < 500 && isLinkLatencySample(url)) {
+          reportRequestSuccess(durationMs);
+        } else if (response.status < 500 && getConnectionStatus() === "offline") {
+          reportRequestSuccess(durationMs);
+        }
+        if (isRead && response.ok && !url.includes("/data-version")) {
+          void saveOfflineRead(url, response.clone());
+        }
         return response;
       } catch (error) {
         // The caller cancelled this request, so do not retry it.
@@ -224,8 +239,26 @@ export function installNetworkResilience(): () => void {
       }
     }
 
-    reportRequestFailure();
-    startProbing();
+    // A single heavy read timing out (e.g. cold dashboard aggregation) does not prove
+    // the network or database is offline. Probe /api/health/db before declaring offline.
+    if (lastError instanceof RequestTimeoutError && isHeavyRead(url)) {
+      reportRequestRetry();
+      void original(`${apiBaseUrl}/api/health/db`)
+        .then(async (response) => {
+          const body = (await response.json().catch(() => null)) as { database?: string } | null;
+          if (!response.ok || body?.database !== "ok") {
+            reportRequestFailure();
+            startProbing();
+          }
+        })
+        .catch(() => {
+          reportRequestFailure();
+          startProbing();
+        });
+    } else {
+      reportRequestFailure();
+      startProbing();
+    }
     if (isRead) {
       const cached = await readOfflineRead(url);
       if (cached) {

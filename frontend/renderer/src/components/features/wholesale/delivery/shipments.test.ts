@@ -42,7 +42,7 @@ function shipment(stops: ShipmentStop[], total = 5): Shipment {
     shipment_no: "SHP-1",
     voucher_no: "V1",
     supplier_name: "Maldini",
-    carrier_name: "Shwe Moe",
+    carrier_name: "Apex Logistics",
     sent_on: "2026-10-01",
     total_packages: total,
     total_quantity_pairs: 10,
@@ -144,7 +144,7 @@ describe("what was sent along a road", () => {
           package_change_kind: "combine",
           packages_after_change: 2,
         },
-        stop("Magway", "Yangon", 0, true, 0),
+        stop("Port City", "Yangon", 0, true, 0),
       ],
       3,
     );

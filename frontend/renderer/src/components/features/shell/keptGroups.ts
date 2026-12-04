@@ -9,8 +9,10 @@ export type KeptGroup =
   | "dataOverview"
   | "purchasing"
   | "warnings"
+  | "today"
   | "customers"
   | "suppliers"
+  | "receiving"
   | "products"
   | "monitoring";
 
@@ -28,8 +30,10 @@ const GROUP_OF_SECTION: Record<string, KeptGroup> = {
   purchasing: "purchasing",
   warnings: "warnings",
   // Wholesale
+  today: "today",
   customers: "customers",
   suppliers: "suppliers",
+  receiving: "receiving",
   products: "products",
   monitoring: "monitoring",
 };

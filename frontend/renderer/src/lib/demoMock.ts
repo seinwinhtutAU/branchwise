@@ -10,7 +10,7 @@ interface MockUser {
   id: string;
   email: string;
   name: string;
-  role: "admin" | "wholesale" | "retail" | "retail_management" | "development";
+  role: "admin" | "wholesale" | "retail" | "retail_management" | "development" | "grocery";
   branch_id: string | null;
   branch_name: string | null;
 }
@@ -31,6 +31,14 @@ const DEMO_USERS: Record<string, MockUser> = {
     role: "wholesale",
     branch_id: "b-wh",
     branch_name: "Central Distribution Warehouse",
+  },
+  "grocery@branchwise.app": {
+    id: "usr-grocery",
+    email: "grocery@branchwise.app",
+    name: "Grocery Manager",
+    role: "grocery",
+    branch_id: "b-grocery",
+    branch_name: "Demo Grocery",
   },
   "downtown@branchwise.dev": {
     id: "usr-downtown",
@@ -132,9 +140,9 @@ export function setupDemoMock(): void {
         id: "usr-custom",
         email: email,
         name: email.split("@")[0] || "Demo User",
-        role: email.includes("wholesale") ? "wholesale" : "admin",
-        branch_id: null,
-        branch_name: null,
+        role: email.includes("wholesale") ? "wholesale" : email.includes("grocery") ? "grocery" : "admin",
+        branch_id: email.includes("grocery") ? "b-grocery" : null,
+        branch_name: email.includes("grocery") ? "Demo Grocery" : null,
       };
       return json({
         access_token: "mock-jwt-token-" + currentUser.role,
@@ -174,8 +182,24 @@ export function setupDemoMock(): void {
       return json(DEMO_SETTINGS);
     }
 
-    if (path.includes("/api/imports/data-version")) {
+    if (path.includes("/api/imports/data-version") || path.includes("/api/wholesale/data-version")) {
       return json({ version: 1 });
+    }
+
+    if (path.includes("/api/grocery/meta")) {
+      return json({
+        products: [],
+        suppliers: [],
+        categories: [],
+        payment_methods: [
+          { id: "pm-cash", name: "Cash" },
+          { id: "pm-kpay", name: "Mobile Pay" },
+        ],
+      });
+    }
+
+    if (path.includes("/api/grocery/next-stock-code")) {
+      return json({ stock_code: "BW-0001" });
     }
 
     // 4. Retail Dashboard Overview & Summary
@@ -447,7 +471,10 @@ export function setupDemoMock(): void {
       path.includes("/api/wholesale/shipments") ||
       path.includes("/api/wholesale/vouchers") ||
       path.includes("/api/wholesale/stock") ||
-      path.includes("/api/wholesale/transfers")
+      path.includes("/api/wholesale/transfers") ||
+      path.includes("/api/wholesale/customer-deliveries") ||
+      path.includes("/api/wholesale/customer-payments") ||
+      path.includes("/api/wholesale/write-offs")
     ) {
       return json([]);
     }

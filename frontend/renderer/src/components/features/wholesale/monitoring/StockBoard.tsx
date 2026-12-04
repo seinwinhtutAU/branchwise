@@ -98,13 +98,13 @@ export function StockBoard({
     },
     {
       key: "setAside",
-      label: "Allocated",
+      label: "Customer needs",
       value: flow.allocated_sets,
       color: COLOR.setAside,
     },
     {
       key: "available",
-      label: "Available",
+      label: "Free stock",
       value: flow.available_sets,
       color: COLOR.available,
     },
@@ -116,7 +116,6 @@ export function StockBoard({
         <CardHeader
           className="mb-1.5"
           title="Stock"
-          description="Every set of stock, from the supplier to your warehouses."
           action={
             <button
               type="button"

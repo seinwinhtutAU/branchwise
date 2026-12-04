@@ -46,7 +46,7 @@ describe("StockBoard", () => {
     expect(html).toContain("View products on the way");
     expect(html).toContain("View products at receiving gate");
     expect(html).toContain("View products in a warehouse");
-    expect(html).toContain("Allocated");
-    expect(html).toContain("Available");
+    expect(html).toContain("Customer needs");
+    expect(html).toContain("Free stock");
   });
 });

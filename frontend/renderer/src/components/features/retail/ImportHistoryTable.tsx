@@ -9,7 +9,6 @@ import {
 import {
   flexRender,
   getCoreRowModel,
-  getPaginationRowModel,
   useReactTable,
   type ColumnDef,
   type PaginationState,
@@ -17,6 +16,7 @@ import {
 import type { Session } from "@renderer/lib/auth";
 import { apiBaseUrl } from "@renderer/lib/auth";
 import { invalidateEverything, useUrlQuery } from "@renderer/lib/queryClient";
+import { useSettled } from "@renderer/lib/useSettled";
 import { useToast } from "@renderer/lib/useToast";
 import { cn } from "@renderer/lib/utils";
 import { formatRetailDateTime } from "@renderer/lib/retailDateTime";
@@ -54,10 +54,8 @@ import {
 } from "@renderer/components/features/wholesale/shared/ui";
 import { useDismissableMenu } from "@renderer/components/features/wholesale/shared/useDismissableMenu";
 import { useStickyAbove } from "@renderer/lib/useStickyAbove";
-import { distinctValues, inDateRange } from "@renderer/lib/filters";
 import "@renderer/lib/reactTable";
 import { canManageImport } from "./importHistoryActions";
-import { matchesSearch } from "./importHistorySearch";
 import { useSearchShortcut } from "@renderer/lib/useSearchShortcut";
 import type {
   PendingImport,
@@ -293,6 +291,14 @@ function ImportHistoryActions({
   );
 }
 
+interface PagedImportHistoryResponse {
+  rows: ImportBatchRow[];
+  total: number;
+  has_any: boolean;
+  types: string[];
+  statuses: string[];
+}
+
 function ImportHistoryTable({
   session,
   onViewBatch,
@@ -303,17 +309,6 @@ function ImportHistoryTable({
   onFileSelected,
 }: Props): React.JSX.Element {
   const showToast = useToast();
-  const {
-    data: fetchedRows,
-    isRefreshing,
-    failed,
-    reload,
-  } = useUrlQuery<ImportBatchRow[]>(
-    `${apiBaseUrl}/api/imports/history`,
-    session,
-    "import history",
-  );
-  const rows = fetchedRows ?? null;
   const [revertingId, setRevertingId] = useState<string | null>(null);
   const { aboveRef, containerStyle } = useStickyAbove();
   const highlightRowRef = useRef<HTMLTableRowElement | null>(null);
@@ -336,6 +331,7 @@ function ImportHistoryTable({
   );
 
   const [search, setSearch] = useState("");
+  const settledSearch = useSettled(search, 300);
   // "/" or Cmd/Ctrl+F jumps to the search box, like every other list in the app.
   const searchInputRef = useSearchShortcut();
   const [typeFilter, setTypeFilter] = useState("");
@@ -344,6 +340,48 @@ function ImportHistoryTable({
   const [statusFilter, setStatusFilter] = useState(DEFAULT_STATUS_FILTER);
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
+  const [page, setPage] = useState(1);
+
+  useEffect(() => {
+    setPage(1);
+  }, [settledSearch, typeFilter, statusFilter, branchFilterProp, dateFrom, dateTo]);
+
+  const historyUrl = useMemo(() => {
+    const params = new URLSearchParams({
+      paged: "true",
+      page: String(page),
+      page_size: String(PAGE_SIZE),
+    });
+    if (settledSearch.trim()) params.set("search", settledSearch.trim());
+    if (typeFilter) params.set("import_type", typeFilter);
+    if (statusFilter) params.set("status", statusFilter);
+    if (branchFilterProp) params.set("branch", branchFilterProp);
+    if (dateFrom) params.set("date_from", dateFrom);
+    if (dateTo) params.set("date_to", dateTo);
+    return `${apiBaseUrl}/api/imports/history?${params.toString()}`;
+  }, [
+    page,
+    settledSearch,
+    typeFilter,
+    statusFilter,
+    branchFilterProp,
+    dateFrom,
+    dateTo,
+  ]);
+
+  const {
+    data: pagedData,
+    isRefreshing,
+    failed,
+    reload,
+  } = useUrlQuery<PagedImportHistoryResponse>(
+    historyUrl,
+    session,
+    "import history",
+  );
+  const rows = pagedData?.rows ?? null;
+  const totalItems = pagedData?.total ?? 0;
+  const hasAnyImports = pagedData?.has_any ?? (rows !== null && rows.length > 0);
 
   // Only scrolls the row into view if it's on the current (default, unfiltered) page —
   // a highlight from Warnings always arrives with filters cleared and page 1, so this
@@ -452,32 +490,15 @@ function ImportHistoryTable({
     [session.access_token, showToast],
   );
 
-  const filteredRows = useMemo(() => {
-    if (!rows) return null;
-    return rows.filter(
-      (row) =>
-        (!typeFilter || row.import_type === typeFilter) &&
-        (!statusFilter || row.status === statusFilter) &&
-        (!branchFilterProp || row.branch_name === branchFilterProp) &&
-        inDateRange(row.created_at, { from: dateFrom, to: dateTo }) &&
-        matchesSearch(
-          {
-            filename: row.filename,
-            typeLabel: importTypeLabel(row.import_type),
-            branchName: row.branch_name,
-            uploadedBy: row.uploaded_by_name,
-            statusLabel: statusLabel(row.status),
-            date: row.created_at.slice(0, 10),
-          },
-          search,
-        ),
-    );
-  }, [rows, typeFilter, statusFilter, branchFilterProp, dateFrom, dateTo, search]);
+  const filteredRows = rows;
 
-  const [pagination, setPagination] = useState<PaginationState>({
-    pageIndex: 0,
-    pageSize: PAGE_SIZE,
-  });
+  const pagination: PaginationState = useMemo(
+    () => ({
+      pageIndex: page - 1,
+      pageSize: PAGE_SIZE,
+    }),
+    [page],
+  );
 
   const tableColumns = useMemo<ColumnDef<ImportBatchRow, unknown>[]>(
     () => [
@@ -596,39 +617,40 @@ function ImportHistoryTable({
     ],
   );
 
+  const totalPages = Math.max(1, Math.ceil(totalItems / PAGE_SIZE));
+  const currentPage = page;
+  const pageSize = PAGE_SIZE;
+
   const table = useReactTable({
-    data: filteredRows ?? EMPTY_ROWS,
+    data: rows ?? EMPTY_ROWS,
     columns: tableColumns,
     state: { pagination },
-    onPaginationChange: setPagination,
+    onPaginationChange: (updater) => {
+      const next = typeof updater === "function" ? updater(pagination) : updater;
+      setPage(next.pageIndex + 1);
+    },
     getCoreRowModel: getCoreRowModel(),
-    getPaginationRowModel: getPaginationRowModel(),
+    manualPagination: true,
+    pageCount: totalPages,
   });
 
   useEffect(() => {
-    table.setPageIndex(0);
-  }, [filteredRows, table]);
+    if (rows !== null && page > totalPages) setPage(totalPages);
+  }, [rows, page, totalPages]);
 
-  const totalPages = Math.max(1, table.getPageCount());
-  const currentPage = pagination.pageIndex + 1;
-  const pageSize = pagination.pageSize;
-
-  const typeOptions = useMemo(
-    () => (rows ? distinctValues(rows, "import_type") : []),
-    [rows],
-  );
+  const typeOptions = useMemo(() => pagedData?.types ?? [], [pagedData]);
   // Keep the status picker available even when all current rows are completed. A user
   // must still be able to switch to the audit states (Removed/Reimported) without first
   // creating a row of one of those types.
   const statusOptions = useMemo(() => {
-    const presentStatuses = rows ? distinctValues(rows, "status") : [];
+    const presentStatuses = pagedData?.statuses ?? [];
     return [
       ...IMPORT_STATUS_OPTIONS,
       ...presentStatuses.filter(
         (status) => !IMPORT_STATUS_OPTIONS.includes(status),
       ),
     ];
-  }, [rows]);
+  }, [pagedData]);
 
   return (
     <div className="flex h-full min-h-0 flex-col" style={containerStyle}>
@@ -656,7 +678,7 @@ function ImportHistoryTable({
           </div>
 
           {/* Filter Row: Compact inline filters */}
-          {rows && rows.length > 0 && (
+          {(hasAnyImports || hasActiveFilters) && (
             <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-border/60">
               <div className="w-56 max-w-full">
                 <Input
@@ -752,7 +774,7 @@ function ImportHistoryTable({
           />
         )}
 
-        {rows !== null && rows.length === 0 && (
+        {rows !== null && !hasAnyImports && !hasActiveFilters && (
           <EmptyState
             icon={<HistoryIcon />}
             title="No imports yet"
@@ -761,7 +783,7 @@ function ImportHistoryTable({
         )}
 
         {rows !== null &&
-          rows.length > 0 &&
+          (hasAnyImports || hasActiveFilters) &&
           filteredRows !== null &&
           filteredRows.length === 0 && (
             <EmptyState
@@ -881,9 +903,9 @@ function ImportHistoryTable({
               <Pagination
                 page={currentPage}
                 totalPages={totalPages}
-                totalItems={filteredRows.length}
+                totalItems={totalItems}
                 pageSize={pageSize}
-                onPageChange={(nextPage) => table.setPageIndex(nextPage - 1)}
+                onPageChange={setPage}
               />
             </div>
           </>

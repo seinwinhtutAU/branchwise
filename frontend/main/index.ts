@@ -10,6 +10,7 @@ import {
 } from "electron";
 import { autoUpdater } from "electron-updater";
 import { join } from "path";
+import fs from "fs";
 import { electronApp, optimizer, is } from "@electron-toolkit/utils";
 // The BranchWise app icon (see brand/). Windows and Linux take it from the window
 // itself; a packaged mac app uses the .icns electron-builder generates from
@@ -168,7 +169,7 @@ function createWindow(): void {
     icon: platformIcon,
     webPreferences: {
       preload: join(__dirname, "../preload/index.js"),
-      sandbox: false,
+      sandbox: true,
     },
   });
 
@@ -383,6 +384,43 @@ ipcMain.handle("app:check-for-updates", async () => {
 ipcMain.on("app:restart-and-install", () => {
   autoUpdater.quitAndInstall();
 });
+
+ipcMain.handle(
+  "print:save-pdf",
+  async (event, defaultFilename?: string) => {
+    const win = BrowserWindow.fromWebContents(event.sender);
+    if (!win) return { success: false, cancelled: true };
+
+    const { canceled, filePath } = await dialog.showSaveDialog(win, {
+      title: "Save PDF",
+      defaultPath: defaultFilename || "document.pdf",
+      filters: [{ name: "PDF Documents", extensions: ["pdf"] }],
+    });
+
+    if (canceled || !filePath) {
+      return { success: false, cancelled: true };
+    }
+
+    try {
+      const pdfBuffer = await win.webContents.printToPDF({
+        pageSize: "A4",
+        printBackground: true,
+        preferCSSPageSize: true,
+        margins: {
+          marginType: "none",
+        },
+      });
+
+      await fs.promises.writeFile(filePath, pdfBuffer);
+      return { success: true, filePath };
+    } catch (err: unknown) {
+      return {
+        success: false,
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
+  },
+);
 
 app.on("window-all-closed", () => {
   if (process.platform !== "darwin") {

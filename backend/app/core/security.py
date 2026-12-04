@@ -3,14 +3,16 @@ from functools import lru_cache
 from urllib.parse import urlsplit
 
 import jwt
-from fastapi import Depends, HTTPException, status
+from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from jwt import PyJWKClient
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 
 from app.config import get_settings
 from app.db.session import get_db
-from app.models.user import User
+from app.models.branch import Branch
+from app.models.user import User, UserRole
+from app.services import response_cache
 
 bearer_scheme = HTTPBearer(auto_error=False)
 
@@ -80,19 +82,78 @@ def get_current_user(
 def get_current_app_user(
     current: CurrentUser = Depends(get_current_user),
     db: Session = Depends(get_db),
+    request: Request = None,
 ) -> User:
     """The app-level profile behind the token — role, branch, name.
 
-    Matched on `users.auth_user_id`, falling back to the primary key. The fallback is
-    what makes the auth move survivable: before 2026-09-05 a user's primary key *was*
-    their Supabase auth id, so any row not yet linked to a Neon Auth account still
-    resolves the old way. It can be dropped once every row carries `auth_user_id`.
+    Uses a 5-second micro-cache (cleared on user writes and test boundaries) so
+    warm requests avoid an extra WAN query to `users` per HTTP call while preserving
+    immediate consistency after role/branch updates.
     """
-    user = db.query(User).filter(User.auth_user_id == current.id).one_or_none()
-    if user is None:
-        user = db.get(User, current.id)
-    if user is None:
-        raise HTTPException(
-            status.HTTP_404_NOT_FOUND, "No user profile found for this account"
+    def _load_snapshot() -> tuple:
+        user = (
+            db.query(User)
+            .options(joinedload(User.branch))
+            .filter(User.auth_user_id == current.id)
+            .one_or_none()
         )
-    return user
+        if user is None:
+            user = db.get(User, current.id, options=[joinedload(User.branch)])
+        if user is None:
+            raise HTTPException(
+                status.HTTP_404_NOT_FOUND, "No user profile found for this account"
+            )
+        return (
+            user.id,
+            user.email,
+            user.name,
+            user.role,
+            user.branch_id,
+            user.auth_user_id,
+            user.branch.name if user.branch else None,
+        )
+
+    bind = db.get_bind()
+    if getattr(bind.dialect, "name", "") != "postgresql":
+        user_id, email, name, role, branch_id, auth_user_id, branch_name = _load_snapshot()
+    else:
+        user_id, email, name, role, branch_id, auth_user_id, branch_name = response_cache.cached(
+            ("app_user", current.id, id(bind)),
+            _load_snapshot,
+            ttl_seconds=5.0,
+        )
+    # The Wholesale renderer requests an explicit scope. Resolve it using the authenticated
+    # profile without changing the stored account or the cached authentication snapshot.
+    selected = request.query_params.get("wholesale_branch_id") if request is not None else None
+    if selected is not None and request.url.path.startswith("/api/wholesale/") and branch_id is None:
+        if role in (UserRole.ADMIN, UserRole.DEVELOPMENT):
+            from app.services.branches import list_wholesale_branches
+
+            if getattr(bind.dialect, "name", "") != "postgresql":
+                branch = list_wholesale_branches(db).filter(Branch.id == selected).one_or_none()
+                if branch is None:
+                    raise HTTPException(status.HTTP_400_BAD_REQUEST, "Select a wholesale branch.")
+                branch_id, branch_name = branch.id, branch.name
+            else:
+                def _load_wholesale_branches() -> dict[str, str]:
+                    return {b.id: b.name for b in list_wholesale_branches(db).all()}
+
+                wholesale_branches = response_cache.cached(
+                    ("wholesale_branches", id(bind)),
+                    _load_wholesale_branches,
+                    ttl_seconds=30.0,
+                )
+                resolved_name = wholesale_branches.get(selected)
+                if resolved_name is None:
+                    raise HTTPException(status.HTTP_400_BAD_REQUEST, "Select a wholesale branch.")
+                branch_id, branch_name = selected, resolved_name
+    branch_obj = Branch(id=branch_id, name=branch_name) if branch_id and branch_name else None
+    return User(
+        id=user_id,
+        email=email,
+        name=name,
+        role=role,
+        branch_id=branch_id,
+        auth_user_id=auth_user_id,
+        branch=branch_obj,
+    )

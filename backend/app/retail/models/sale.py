@@ -2,7 +2,7 @@ import uuid
 from datetime import date, datetime
 from typing import TYPE_CHECKING
 
-from sqlalchemy import Date, DateTime, ForeignKey, Index, Integer, Numeric, String, UniqueConstraint, func
+from sqlalchemy import Date, DateTime, ForeignKey, Index, Integer, Numeric, SmallInteger, String, UniqueConstraint, func
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base
@@ -36,6 +36,7 @@ class Sale(Base):
     slip_number: Mapped[str] = mapped_column(String(20), nullable=False)
     sale_date: Mapped[date] = mapped_column(Date, nullable=False)
     sale_time: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    sale_hour: Mapped[int | None] = mapped_column(SmallInteger, nullable=True)
     source_file: Mapped[str | None] = mapped_column(String(255), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
 
@@ -47,7 +48,13 @@ class Sale(Base):
 class SaleLine(Base):
     __tablename__ = "sale_lines"
     __table_args__ = (
-        Index("ix_sale_lines_sale_id", "sale_id"),
+        Index(
+            "ix_sale_lines_sale_product_metrics",
+            "sale_id",
+            "product_id",
+            postgresql_include=["qty", "net_amount", "selling_price"],
+        ),
+        Index("ix_sale_lines_product_id", "product_id"),
         # line_id is derived from the sale's slip_id (see pos_import.py), which is only
         # unique per branch (see Sale.__table_args__) — so line_id must be scoped to
         # its own sale rather than unique across the whole table.

@@ -67,10 +67,18 @@ def run_migrations_online() -> None:
 
     with connectable.connect() as connection:
         context.configure(
-            connection=connection, target_metadata=target_metadata
+            connection=connection,
+            target_metadata=target_metadata,
+            version_table_schema="public" if connection.dialect.name == "postgresql" else None,
         )
 
         with context.begin_transaction():
+            if connection.dialect.name == "postgresql":
+                connection.exec_driver_sql("SET search_path TO public")
+                connection.exec_driver_sql(
+                    "ALTER TABLE IF EXISTS public.alembic_version "
+                    "ALTER COLUMN version_num TYPE VARCHAR(128)"
+                )
             context.run_migrations()
 
 

@@ -18,12 +18,12 @@ import {
   type Unit,
   type UnitConversions,
 } from "../shared/units";
-import { type ProductGroup } from "../shared/products";
 
-/** waiting_for_stock → ready_to_deliver → partly_delivered → fulfilled, or cancelled at
- *  any point. Status follows the stock reserved and delivered for the order. */
+/** waiting_for_stock → partly_ready → ready_to_deliver → partly_delivered → fulfilled,
+ *  or cancelled at any point. */
 export type OrderStatus =
   | "waiting_for_stock"
+  | "partly_ready"
   | "ready_to_deliver"
   | "partly_delivered"
   | "fulfilled"
@@ -32,10 +32,17 @@ export type OrderStatus =
 export interface CustomerOrderLine {
   order_line_id: string;
   stock_code: string;
+  /** The chosen customer-facing code; stock_code remains the canonical inventory key. */
+  display_stock_code?: string;
   /** What the product actually is, so a line reads as a shoe and not as a code. */
   description: string;
-  /** Man, lady or child — the range the business thinks in. */
-  product_group: ProductGroup;
+  /** Shared inventory group selected for this specific order line. */
+  product_group: string;
+  /** Groups selected for this document line; old rows fall back to product_group. */
+  inventory_groups?: string[];
+  product_groups?: string[];
+  /** Catalog-only edits staged inside the Product popup; never sent on the order line. */
+  product_stock_aliases?: string[];
   supplier_name: string;
   /** Colors and their counts the way staff already write them, e.g. "black10,pink10". */
   color_breakdown: string;
@@ -84,6 +91,9 @@ export interface CustomerOrderLine {
  *  one says when it came in, so a question about last week's money has an answer. */
 export interface Payment {
   payment_id: string;
+  direction?: "supplier" | "customer";
+  customer_id?: string | null;
+  customer_name?: string;
   paid_on: string;
   /** Always the Kyat amount. */
   amount: number;
@@ -93,6 +103,8 @@ export interface Payment {
   original_amount?: number | null;
   exchange_rate?: number | null;
   paid_quantity_pairs?: number | null;
+  image_url?: string | null;
+  image_urls?: string[];
   note: string;
 }
 
@@ -115,6 +127,7 @@ export function paidAmount(order: CustomerOrder): number {
 export interface CustomerOrder {
   order_id: string;
   order_no: string;
+  customer_id?: string | null;
   customer_name: string;
   customer_phone: string;
   customer_address: string;
@@ -469,7 +482,7 @@ export const SEED_ORDERS: CustomerOrder[] = [
     order_no: "ORD-260910-0002",
     customer_name: "Customer Zeta",
     customer_phone: "555-0106",
-    customer_address: "78th Street, North City",
+    customer_address: "78th St, Mandalay",
     order_date: "2026-09-10",
     total_quantity_pairs: 90,
     delivered_quantity_pairs: 0,

@@ -1,5 +1,6 @@
 import { forwardRef, type ReactNode, type SelectHTMLAttributes } from "react";
 import { cn } from "@renderer/lib/utils";
+import { ChevronDownIcon } from "./icons";
 import { useFieldDensity } from "./fieldDensity";
 
 interface SelectProps extends Omit<
@@ -72,23 +73,13 @@ export const Select = forwardRef<HTMLSelectElement, SelectProps>(
           >
             {children}
           </select>
-          <svg
+          <ChevronDownIcon
             className={cn(
               "absolute top-1/2 -translate-y-1/2 text-text-muted pointer-events-none",
               size === "sm" ? "right-2 w-3.5 h-3.5" : "right-3 w-4 h-4",
             )}
-            viewBox="0 0 20 20"
-            fill="none"
             aria-hidden="true"
-          >
-            <path
-              d="M5 7.5L10 12.5L15 7.5"
-              stroke="currentColor"
-              strokeWidth="1.5"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            />
-          </svg>
+          />
         </div>
         {error && <p className="text-[11.5px] text-error">{error}</p>}
       </div>

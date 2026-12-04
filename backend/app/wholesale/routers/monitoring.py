@@ -1,6 +1,7 @@
 from datetime import date
 
 from fastapi import APIRouter, Depends
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from app.core.security import get_current_app_user
@@ -36,3 +37,18 @@ def get_wholesale_summary(
         cache_key,
         lambda: wholesale_summary_snapshot(db, user.branch_id, window=window),
     )
+
+
+@router.get("/data-version")
+def get_wholesale_data_version(
+    user: User = Depends(get_current_app_user),
+    db: Session = Depends(get_db),
+) -> dict[str, str]:
+    require_wholesale(user)
+    try:
+        return {"version": wholesale_data_version(db, user.branch_id)}
+    except OperationalError:
+        # Transient connection drop (e.g. Neon idle connection closed or network blip).
+        # Rollback and retry once on a fresh connection from the pool.
+        db.rollback()
+        return {"version": wholesale_data_version(db, user.branch_id)}

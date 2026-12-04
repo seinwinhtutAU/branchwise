@@ -1,4 +1,4 @@
-import { Fragment, useState } from "react";
+import { Fragment, memo, useMemo, useState } from "react";
 import { cn } from "@renderer/lib/utils";
 import { Badge } from "@renderer/components/ui/Badge";
 import { Button } from "@renderer/components/ui/Button";
@@ -42,6 +42,11 @@ import {
   type SubMetric,
 } from "./helpers";
 import type { PeriodRange } from "./usePeriodRange";
+import {
+  aggregateTrendPoints,
+  type TrendBucketPoint,
+  type TrendGranularity,
+} from "./trendBucketing";
 
 // Components only — plain helpers/constants/types live in ./helpers so Vite Fast
 // Refresh can hot-swap this file in dev.
@@ -823,6 +828,141 @@ export function ChartViewToggle({
 // Both views share one hover layer (a transparent hit-rect per day, per
 // dataviz/interaction.md's "the mark is the hit target"), so switching views never
 // changes how you read an exact value.
+interface ComputedTrendSlot {
+  key: string;
+  slotX: number;
+  slotWidth: number;
+  centerX: number;
+  y: number;
+  barPath: string;
+  axisLabel: string | null;
+  tooltipDate: string;
+  formattedValue: string;
+  ariaLabel: string;
+}
+
+function formatTrendAxisLabel(
+  isoDate: string,
+  granularity: TrendGranularity,
+): string {
+  if (granularity === "month") {
+    const parsed = new Date(`${isoDate}T00:00:00`);
+    return parsed.toLocaleDateString(undefined, {
+      month: "short",
+      year: "2-digit",
+    });
+  }
+  return formatShortDate(isoDate);
+}
+
+function formatTrendBucketTooltipDate(bucket: TrendBucketPoint): string {
+  if (bucket.dayCount <= 1 || bucket.date === bucket.endDate) {
+    return formatShortDate(bucket.date, true);
+  }
+  const crossYear = bucket.date.slice(0, 4) !== bucket.endDate.slice(0, 4);
+  return `${formatShortDate(bucket.date, crossYear)} – ${formatShortDate(bucket.endDate, true)}`;
+}
+
+const TrendStaticMarks = memo(function TrendStaticMarks({
+  slots,
+  view,
+  linePath,
+}: {
+  slots: ComputedTrendSlot[];
+  view: ChartView;
+  linePath: string;
+}): React.JSX.Element {
+  const lastSlot = slots[slots.length - 1];
+  return (
+    <>
+      <line
+        x1={0}
+        y1={TREND_CHART_HEIGHT}
+        x2={TREND_CHART_WIDTH}
+        y2={TREND_CHART_HEIGHT}
+        stroke="var(--color-border)"
+        strokeWidth={1}
+      />
+      {view === "line" ? (
+        <>
+          <path
+            d={linePath}
+            fill="none"
+            stroke="var(--color-brand)"
+            strokeWidth={2}
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+          {lastSlot && (
+            <circle
+              cx={lastSlot.centerX}
+              cy={lastSlot.y}
+              r={3}
+              className="fill-brand"
+              stroke="var(--color-bg-base)"
+              strokeWidth={2}
+            />
+          )}
+        </>
+      ) : (
+        slots.map((slot) => (
+          <path
+            key={slot.key}
+            d={slot.barPath}
+            className="fill-brand opacity-75"
+          />
+        ))
+      )}
+      {slots.map((slot) =>
+        slot.axisLabel ? (
+          <text
+            key={`lbl-${slot.key}`}
+            x={slot.centerX}
+            y={TREND_CHART_HEIGHT + 16}
+            textAnchor="middle"
+            className="fill-text-muted text-[10px]"
+          >
+            {slot.axisLabel}
+          </text>
+        ) : null,
+      )}
+    </>
+  );
+});
+
+const TrendHitTargets = memo(function TrendHitTargets({
+  slots,
+  onEnter,
+  onLeave,
+}: {
+  slots: ComputedTrendSlot[];
+  onEnter: (index: number) => void;
+  onLeave: (index: number) => void;
+}): React.JSX.Element {
+  return (
+    <>
+      {slots.map((slot, i) => (
+        <rect
+          key={`hit-${slot.key}`}
+          x={slot.slotX}
+          y={0}
+          width={slot.slotWidth}
+          height={TREND_CHART_HEIGHT}
+          fill="transparent"
+          className="outline-none rounded-sm focus-visible:ring-2 focus-visible:ring-brand"
+          tabIndex={0}
+          role="button"
+          aria-label={slot.ariaLabel}
+          onMouseEnter={() => onEnter(i)}
+          onMouseLeave={() => onLeave(i)}
+          onFocus={() => onEnter(i)}
+          onBlur={() => onLeave(i)}
+        />
+      ))}
+    </>
+  );
+});
+
 export function TrendChart<T extends { date: string }>({
   points,
   getValue,
@@ -837,139 +977,129 @@ export function TrendChart<T extends { date: string }>({
   view: ChartView;
 }): React.JSX.Element {
   const [hoverIndex, setHoverIndex] = useState<number | null>(null);
-  if (points.length === 0) {
+
+  const { granularity, slots, linePath } = useMemo(() => {
+    const aggregated = aggregateTrendPoints(points, getValue);
+    const bucketed = aggregated.points;
+    if (bucketed.length === 0) {
+      return {
+        granularity: aggregated.granularity,
+        slots: [] as ComputedTrendSlot[],
+        linePath: "",
+      };
+    }
+
+    const slotWidth = TREND_CHART_WIDTH / bucketed.length;
+    const barWidth = Math.max(
+      2,
+      Math.min(TREND_BAR_MAX_WIDTH, slotWidth - TREND_BAR_GAP),
+    );
+    const maxValue = Math.max(...bucketed.map((b) => b.value), 0);
+    const labelIndices = trendLabelIndices(bucketed.length);
+    const yFor = (value: number): number =>
+      maxValue > 0
+        ? TREND_CHART_HEIGHT - (value / maxValue) * (TREND_CHART_HEIGHT - 8)
+        : TREND_CHART_HEIGHT;
+
+    const computedSlots: ComputedTrendSlot[] = bucketed.map((bucket, i) => {
+      const slotX = i * slotWidth;
+      const centerX = slotX + slotWidth / 2;
+      const y = yFor(bucket.value);
+      const tooltipDate = formatTrendBucketTooltipDate(bucket);
+      const formattedValue = formatValue(bucket.value);
+      return {
+        key: `${bucket.date}-${bucket.endDate}`,
+        slotX,
+        slotWidth,
+        centerX,
+        y,
+        barPath: roundedTopBarPath(
+          slotX + (slotWidth - barWidth) / 2,
+          y,
+          barWidth,
+          TREND_CHART_HEIGHT - y,
+          4,
+        ),
+        axisLabel: labelIndices.has(i)
+          ? formatTrendAxisLabel(bucket.date, aggregated.granularity)
+          : null,
+        tooltipDate,
+        formattedValue,
+        ariaLabel: `${tooltipDate}: ${formattedValue}`,
+      };
+    });
+
+    const computedLinePath = computedSlots
+      .map((slot, i) => `${i === 0 ? "M" : "L"}${slot.centerX},${slot.y}`)
+      .join(" ");
+
+    return {
+      granularity: aggregated.granularity,
+      slots: computedSlots,
+      linePath: computedLinePath,
+    };
+  }, [points, getValue, formatValue]);
+
+  const handleLeave = useMemo(
+    () => (index: number) =>
+      setHoverIndex((current) => (current === index ? null : current)),
+    [],
+  );
+
+  if (slots.length === 0) {
     return <p className="text-sm text-text-muted">No data for this period.</p>;
   }
 
-  const slotWidth = TREND_CHART_WIDTH / points.length;
-  const barWidth = Math.max(
-    2,
-    Math.min(TREND_BAR_MAX_WIDTH, slotWidth - TREND_BAR_GAP),
-  );
-  const maxValue = Math.max(...points.map(getValue), 0);
-  const labelIndices = trendLabelIndices(points.length);
-  const hovered = hoverIndex !== null ? points[hoverIndex] : null;
-
-  function yFor(value: number): number {
-    return maxValue > 0
-      ? TREND_CHART_HEIGHT - (value / maxValue) * (TREND_CHART_HEIGHT - 8)
-      : TREND_CHART_HEIGHT;
-  }
-  const centerX = (i: number): number => i * slotWidth + slotWidth / 2;
-  const linePath =
-    view === "line"
-      ? points
-          .map(
-            (point, i) =>
-              `${i === 0 ? "M" : "L"}${centerX(i)},${yFor(getValue(point))}`,
-          )
-          .join(" ")
-      : "";
+  const activeHoverIndex =
+    hoverIndex !== null && hoverIndex < slots.length ? hoverIndex : null;
+  const hovered = activeHoverIndex !== null ? slots[activeHoverIndex] : null;
 
   return (
     <div className="relative">
+      {granularity !== "day" && (
+        <div className="mb-1 flex justify-end">
+          <span className="text-[10px] text-text-muted">
+            {granularity === "week"
+              ? `Weekly totals (${slots.length} weeks)`
+              : `Monthly totals (${slots.length} months)`}
+          </span>
+        </div>
+      )}
       <svg
         viewBox={`0 0 ${TREND_CHART_WIDTH} ${TREND_CHART_HEIGHT + 22}`}
         className="w-full"
         role="img"
         aria-label={ariaLabel}
       >
-        <line
-          x1={0}
-          y1={TREND_CHART_HEIGHT}
-          x2={TREND_CHART_WIDTH}
-          y2={TREND_CHART_HEIGHT}
-          stroke="var(--color-border)"
-          strokeWidth={1}
+        <TrendStaticMarks slots={slots} view={view} linePath={linePath} />
+        {hovered &&
+          (view === "bar" ? (
+            <path d={hovered.barPath} className="fill-brand opacity-100" />
+          ) : (
+            <circle
+              cx={hovered.centerX}
+              cy={hovered.y}
+              r={4}
+              className="fill-brand"
+              stroke="var(--color-bg-base)"
+              strokeWidth={2}
+            />
+          ))}
+        <TrendHitTargets
+          slots={slots}
+          onEnter={setHoverIndex}
+          onLeave={handleLeave}
         />
-        {view === "line" && (
-          <path
-            d={linePath}
-            fill="none"
-            stroke="var(--color-brand)"
-            strokeWidth={2}
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          />
-        )}
-        {points.map((point, i) => {
-          const value = getValue(point);
-          const y = yFor(value);
-          return (
-            <g key={point.date}>
-              {view === "bar" ? (
-                <path
-                  d={roundedTopBarPath(
-                    i * slotWidth + (slotWidth - barWidth) / 2,
-                    y,
-                    barWidth,
-                    TREND_CHART_HEIGHT - y,
-                    4,
-                  )}
-                  className={cn(
-                    "fill-brand",
-                    hoverIndex === i ? "opacity-100" : "opacity-75",
-                  )}
-                />
-              ) : (
-                (hoverIndex === i || i === points.length - 1) && (
-                  <circle
-                    cx={centerX(i)}
-                    cy={y}
-                    r={hoverIndex === i ? 4 : 3}
-                    className="fill-brand"
-                    stroke="var(--color-bg-base)"
-                    strokeWidth={2}
-                  />
-                )
-              )}
-              <rect
-                x={i * slotWidth}
-                y={0}
-                width={slotWidth}
-                height={TREND_CHART_HEIGHT}
-                fill="transparent"
-                className={cn(
-                  "outline-none rounded-sm",
-                  hoverIndex === i && "ring-2 ring-brand",
-                )}
-                tabIndex={0}
-                role="button"
-                aria-label={`${formatShortDate(point.date, true)}: ${formatValue(value)}`}
-                onMouseEnter={() => setHoverIndex(i)}
-                onMouseLeave={() =>
-                  setHoverIndex((current) => (current === i ? null : current))
-                }
-                onFocus={() => setHoverIndex(i)}
-                onBlur={() =>
-                  setHoverIndex((current) => (current === i ? null : current))
-                }
-              />
-              {labelIndices.has(i) && (
-                <text
-                  x={centerX(i)}
-                  y={TREND_CHART_HEIGHT + 16}
-                  textAnchor="middle"
-                  className="fill-text-muted text-[10px]"
-                >
-                  {formatShortDate(point.date)}
-                </text>
-              )}
-            </g>
-          );
-        })}
       </svg>
-      {hovered && (
+      {hovered && activeHoverIndex !== null && (
         <div
           className="pointer-events-none absolute top-0 -translate-x-1/2 -translate-y-full rounded-md border border-border bg-bg-base px-2.5 py-1.5 text-xs shadow-md whitespace-nowrap"
-          style={{ left: `${((hoverIndex! + 0.5) / points.length) * 100}%` }}
+          style={{ left: `${((activeHoverIndex + 0.5) / slots.length) * 100}%` }}
         >
           <div className="font-medium text-text-primary">
-            {formatValue(getValue(hovered))}
+            {hovered.formattedValue}
           </div>
-          <div className="text-text-muted">
-            {formatShortDate(hovered.date, true)}
-          </div>
+          <div className="text-text-muted">{hovered.tooltipDate}</div>
         </div>
       )}
     </div>

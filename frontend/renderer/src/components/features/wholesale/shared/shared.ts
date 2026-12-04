@@ -94,6 +94,23 @@ export function parseColorQty(text: string | null | undefined): ColorQty[] {
     .filter((entry) => entry.color !== "" || entry.qty > 0);
 }
 
+const COLOR_LETTER = "A-Za-z\\u4e00-\\u9fa5\\u1000-\\u109f\\uaa60-\\uaa7f";
+const COLOR_NAME_RE =
+  `(?:[${COLOR_LETTER}(](?:[${COLOR_LETTER}0-9 /()&'.-]*?[${COLOR_LETTER})])?|[${COLOR_LETTER}])`;
+const PROBLEM_RE = new RegExp(`^(${COLOR_NAME_RE})\\s*(\\d+)\\s*([A-Za-z])?$`);
+const COLOR_NO_DIGITS_RE = new RegExp(`^[${COLOR_LETTER} /()&'.-]+$`);
+const STANDALONE_COLOR_RE = new RegExp(`^${COLOR_NAME_RE}$`);
+
+export function colorNameProblem(name: string): string | null {
+  const cleaned = name.trim().replace(/\s+/g, " ");
+  if (!cleaned) return "Enter a color name.";
+  if (cleaned.length > 100) return "Color name is too long.";
+  if (!STANDALONE_COLOR_RE.test(cleaned)) {
+    return `"${cleaned}" cannot be used as a color name — start and end with letters (no trailing numbers or punctuation).`;
+  }
+  return null;
+}
+
 /** Checks a colour line reads the way the business writes them, and says plainly what is
  *  wrong when it does not. Typing is where the mistakes happen — a missing count, a stray
  *  letter, a number with no colour — and a wrong figure here quietly becomes a wrong
@@ -106,10 +123,10 @@ export function colorQtyProblem(text: string): string | null {
     const part = raw.trim();
     if (part === "") return "There is an empty piece — check the commas.";
 
-    const match = /^([A-Za-z ]+?)\s*(\d+)\s*([A-Za-z])?$/.exec(part);
+    const match = PROBLEM_RE.exec(part);
     if (!match) {
       if (/^\d+$/.test(part)) return `"${part}" has no color in front of it.`;
-      if (/^[A-Za-z ]+$/.test(part)) return `"${part}" has no count after it.`;
+      if (COLOR_NO_DIGITS_RE.test(part)) return `"${part}" has no count after it.`;
       return `"${part}" is not a color, a count and a unit, like black10s.`;
     }
 
@@ -257,12 +274,21 @@ export function quantityFromColors(
 export function duplicateStockCodeProblem(
   lines: readonly { stock_code: string }[],
   index: number,
+  resolveCanonical?: (stockCode: string) => string,
 ): string | null {
-  const code = lines[index]?.stock_code.trim().toLowerCase();
-  if (!code) return null;
-  const firstIndex = lines.findIndex(
-    (line) => line.stock_code.trim().toLowerCase() === code,
-  );
+  const rawCode = lines[index]?.stock_code.trim();
+  if (!rawCode) return null;
+  const canonicalCode = (
+    resolveCanonical ? resolveCanonical(rawCode) : rawCode
+  ).toLowerCase();
+  const firstIndex = lines.findIndex((line) => {
+    const itemRaw = line.stock_code.trim();
+    if (!itemRaw) return false;
+    const itemCanonical = (
+      resolveCanonical ? resolveCanonical(itemRaw) : itemRaw
+    ).toLowerCase();
+    return itemCanonical === canonicalCode;
+  });
   return firstIndex !== -1 && firstIndex !== index
     ? `Already used on line ${firstIndex + 1} — add the quantity there instead.`
     : null;
@@ -287,9 +313,16 @@ function safeNumber(value: number): number {
   return Number.isFinite(value) ? value : 0;
 }
 
-/** The business trades in Myanmar Kyat — never dollars. */
+/** The business trades in Myanmar Kyat — never dollars. Shows up to 2 decimal places if present. */
 export function formatKyat(amount: number): string {
-  return `${NUMBER.format(Math.round(safeNumber(amount)))} Ks`;
+  const safe = safeNumber(amount);
+  const rounded = Math.round(safe * 100) / 100;
+  const isInteger = Math.abs(rounded - Math.round(rounded)) < 0.001;
+  const formatted = new Intl.NumberFormat("en-US", {
+    minimumFractionDigits: isInteger ? 0 : 2,
+    maximumFractionDigits: 2,
+  }).format(rounded);
+  return `${formatted} MMK`;
 }
 
 export function formatQty(qty: number): string {
@@ -297,7 +330,7 @@ export function formatQty(qty: number): string {
 }
 
 export function formatDate(iso: string): string {
-  const parsed = new Date(iso);
+  const parsed = new Date(/^\d{4}-\d{2}-\d{2}$/.test(iso) ? `${iso}T00:00:00` : iso);
   if (Number.isNaN(parsed.getTime())) return iso;
   return parsed.toLocaleDateString("en-GB", {
     day: "2-digit",
@@ -307,7 +340,10 @@ export function formatDate(iso: string): string {
 }
 
 export function todayIso(): string {
-  return new Date().toISOString().slice(0, 10);
+  const now = new Date();
+  const month = String(now.getMonth() + 1).padStart(2, "0");
+  const day = String(now.getDate()).padStart(2, "0");
+  return `${now.getFullYear()}-${month}-${day}`;
 }
 
 /** A part of a whole as a percentage, safe when the whole is nothing. */
@@ -368,4 +404,30 @@ export function combineSaves(
       return true;
     },
   };
+}
+
+/** Group records by their ISO calendar date (newest first) for section headers. */
+export function groupByDateDescending<T>(
+  items: readonly T[],
+  getDate: (item: T) => string | undefined | null,
+): Array<{ dateKey: string; label: string; items: T[] }> {
+  const byDate = new Map<string, T[]>();
+  for (const item of items) {
+    const raw = (getDate(item) ?? "").trim();
+    const dateKey = raw ? raw.slice(0, 10) : "Unknown date";
+    const bucket = byDate.get(dateKey);
+    if (bucket) bucket.push(item);
+    else byDate.set(dateKey, [item]);
+  }
+  return Array.from(byDate.entries())
+    .sort(([a], [b]) => {
+      if (a === "Unknown date") return 1;
+      if (b === "Unknown date") return -1;
+      return b.localeCompare(a);
+    })
+    .map(([dateKey, grouped]) => ({
+      dateKey,
+      label: dateKey === "Unknown date" ? "Unknown date" : formatDate(dateKey),
+      items: grouped,
+    }));
 }

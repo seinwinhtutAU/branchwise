@@ -1,11 +1,14 @@
 from datetime import date
 from pydantic import BaseModel, Field
-from app.wholesale.models.entities import ProductGroup, WholesaleUnit
+from app.wholesale.models.entities import WholesaleUnit
 
 class OrderLineIn(BaseModel):
+    order_line_id: str | None = None
     stock_code: str = Field(min_length=1, max_length=100)
+    display_stock_code: str | None = Field(default=None, min_length=1, max_length=100)
     description: str = Field(default="", max_length=500)
-    product_group: ProductGroup
+    product_group: str = Field(min_length=1, max_length=60)
+    inventory_groups: list[str] = Field(default_factory=list, max_length=12)
     supplier_name: str = Field(default="", max_length=255)
     color_breakdown: str = Field(min_length=1, max_length=1000)
     unit: WholesaleUnit = WholesaleUnit.SET
@@ -21,6 +24,8 @@ class OrderLineIn(BaseModel):
 
 class OrderIn(BaseModel):
     branch_id: str | None = None
+    version_id: int | None = None
+    customer_id: str | None = None
     customer_name: str = Field(min_length=1, max_length=255)
     customer_phone: str = Field(default="", max_length=100)
     customer_address: str = Field(default="", max_length=1000)
@@ -38,6 +43,8 @@ class OrderPaymentIn(BaseModel):
     original_amount: float | None = Field(default=None, ge=0)
     exchange_rate: float | None = Field(default=None, gt=0)
     paid_quantity_pairs: int | None = Field(default=None, ge=0)
+    image_url: str | None = None
+    image_urls: list[str] = Field(default_factory=list)
     note: str = Field(default="", max_length=1000)
 
 

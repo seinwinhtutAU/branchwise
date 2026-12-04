@@ -27,12 +27,12 @@ from fastapi import (
 )
 from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session, defer, joinedload
+from sqlalchemy.orm import Session, defer, joinedload, sessionmaker
 from starlette.concurrency import run_in_threadpool
 
 from app.core.security import get_current_app_user
 from app.core.timestamps import utc_now, utc_timestamp
-from app.db.session import get_db
+from app.db.session import SessionLocal, get_db
 from app.models.branch import Branch
 from app.retail.models.import_batch import ImportBatch, ImportBatchStatus, ImportType
 from app.retail.models.purchase import Purchase, PurchaseLine
@@ -62,9 +62,8 @@ from app.retail.services.inventory_import import (
 )
 from app.retail.services.inventory_persist import persist_inventory
 from app.retail.services.import_integrity import (
-    imported_data_date_ranges,
-    latest_daily_data_dates,
-    purchase_number_integrity,
+    imported_data_date_ranges_by_branch,
+    purchase_number_integrity_by_branch,
 )
 from app.retail.services.pos_import import OUTPUT_COLUMNS as SALES_OUTPUT_COLUMNS
 from app.retail.services.pos_import import VALIDATION_RULES as SALES_VALIDATION_RULES
@@ -95,7 +94,7 @@ from app.retail.services.general_clean_rows import general_clean_table
 from app.services import response_cache
 from app.retail.services.sales_persist import persist_sales
 from app.retail.services.general_import import persist_general, recognise_general_file
-from app.retail.routers.common import require_retail_operations
+from app.retail.routers.common import require_retail_operations, safe_content_disposition
 from app.services.storage import get_storage_service
 
 router = APIRouter(
@@ -113,7 +112,9 @@ _persist_lock = threading.Lock()
 
 def _persist_one_at_a_time(persist, *args, **kwargs):
     with _persist_lock:
-        return persist(*args, **kwargs)
+        result = persist(*args, **kwargs)
+    response_cache.clear_prefix("import_version")
+    return result
 IdempotencyKey = Annotated[str | None, Header(alias="Idempotency-Key", max_length=64)]
 
 
@@ -141,7 +142,7 @@ def _upload_to_storage(contents: bytes, filename: str | None, batch_id: str) -> 
 
 
 def _finalize_original_file_storage(
-    db: Session, batch_id: str, contents: bytes, filename: str | None
+    batch_id: str, contents: bytes, filename: str | None, bind=None
 ) -> None:
     """Upload the original file once the batch id it's filed under actually exists,
     then record the key — a confirm can't know that id up front, since it's generated
@@ -150,10 +151,16 @@ def _finalize_original_file_storage(
     storage_key = _upload_to_storage(contents, filename, batch_id)
     if storage_key is None:
         return
-    db.query(ImportBatch).filter(ImportBatch.id == batch_id).update(
-        {"storage_key": storage_key}
+    session_factory = (
+        sessionmaker(autocommit=False, autoflush=False, bind=bind)
+        if bind is not None
+        else SessionLocal
     )
-    db.commit()
+    with session_factory() as db:
+        db.query(ImportBatch).filter(ImportBatch.id == batch_id).update(
+            {"storage_key": storage_key}
+        )
+        db.commit()
 
 
 GZIP_MAGIC = b"\x1f\x8b"
@@ -265,10 +272,15 @@ async def confirm_general_file(
         summary = _replay_after_request_key_conflict(db, user, idempotency_key)
         if summary is None:
             raise
+    response_cache.clear_prefix("import_version")
     _consume_staged_upload(staged_upload_id)
     # Store the original file only after the database commit, and do not delay the response.
     background_tasks.add_task(
-        _finalize_original_file_storage, db, summary["batch_id"], contents, filename
+        _finalize_original_file_storage,
+        summary["batch_id"],
+        contents,
+        filename,
+        db.get_bind(),
     )
     return summary
 
@@ -561,10 +573,15 @@ async def confirm_sales_file(
         summary = _replay_after_request_key_conflict(db, user, idempotency_key)
         if summary is None:
             raise
+    response_cache.clear_prefix("import_version")
     _consume_staged_upload(staged_upload_id)
     # The database is already saved; copy the original file to R2 in the background.
     background_tasks.add_task(
-        _finalize_original_file_storage, db, summary["batch_id"], contents, filename
+        _finalize_original_file_storage,
+        summary["batch_id"],
+        contents,
+        filename,
+        db.get_bind(),
     )
     return summary
 
@@ -648,10 +665,15 @@ async def confirm_inventory_file(
         summary = _replay_after_request_key_conflict(db, user, idempotency_key)
         if summary is None:
             raise
+    response_cache.clear_prefix("import_version")
     _consume_staged_upload(staged_upload_id)
     # The database is already saved; copy the original file to R2 in the background.
     background_tasks.add_task(
-        _finalize_original_file_storage, db, summary["batch_id"], contents, filename
+        _finalize_original_file_storage,
+        summary["batch_id"],
+        contents,
+        filename,
+        db.get_bind(),
     )
     return summary
 
@@ -751,10 +773,15 @@ async def confirm_purchase_file(
         summary = _replay_after_request_key_conflict(db, user, idempotency_key)
         if summary is None:
             raise
+    response_cache.clear_prefix("import_version")
     _consume_staged_upload(staged_upload_id)
     # The database is already saved; copy the original file to R2 in the background.
     background_tasks.add_task(
-        _finalize_original_file_storage, db, summary["batch_id"], contents, filename
+        _finalize_original_file_storage,
+        summary["batch_id"],
+        contents,
+        filename,
+        db.get_bind(),
     )
     return summary
 
@@ -987,72 +1014,89 @@ def _inspect_parsed_file(
 def get_import_freshness(
     user: User = Depends(get_current_app_user), db: Session = Depends(get_db)
 ) -> list[dict]:
-    """Per-branch upload recency and the completeness of its imported data.
-
-    Sale and inventory records expose their own business date in addition to the
-    confirmation timestamp. Purchase numbers are checked for internal serial gaps.
-    """
-    branches_query = list_retail_branches(db)
-    if user.branch_id is not None:
-        branches_query = branches_query.filter(Branch.id == user.branch_id)
-    branches = branches_query.all()
-
-    latest_rows = (
-        db.query(
-            ImportBatch.branch_id,
-            ImportBatch.import_type,
-            func.max(ImportBatch.created_at).label("last_imported_at"),
-        )
-        .filter(ImportBatch.status == ImportBatchStatus.COMPLETED)
-        .group_by(ImportBatch.branch_id, ImportBatch.import_type)
-        .all()
+    """Per-branch upload recency and the completeness of its imported data."""
+    cache_key = (
+        "import_freshness",
+        user.branch_id,
+        response_cache.import_data_version(db, user.branch_id),
     )
-    last_by_branch_and_type = {
-        (branch_id, import_type.value): utc_timestamp(last_imported_at)
-        for branch_id, import_type, last_imported_at in latest_rows
-        if branch_id is not None
-    }
 
-    response: list[dict] = []
-    for branch in branches:
-        sales_data_date, inventory_data_date = latest_daily_data_dates(db, branch.id)
-        data_ranges = imported_data_date_ranges(db, branch.id)
-        purchase_integrity = purchase_number_integrity(db, branch.id, include_ignored=True)
-        response.append(
-            {
-                "branch_id": branch.id,
-                "branch_name": branch.name,
-                "sales_last_imported_at": last_by_branch_and_type.get(
-                    (branch.id, ImportType.SALES.value)
-                ),
-                "inventory_last_imported_at": last_by_branch_and_type.get(
-                    (branch.id, ImportType.INVENTORY.value)
-                ),
-                "purchase_last_imported_at": last_by_branch_and_type.get(
-                    (branch.id, ImportType.PURCHASE.value)
-                ),
-                "sales_data_date": sales_data_date.isoformat()
-                if sales_data_date
-                else None,
-                "inventory_data_date": inventory_data_date.isoformat()
-                if inventory_data_date
-                else None,
-                **{
-                    f"{import_type}_earliest_data_date": earliest.isoformat()
-                    if earliest
-                    else None
-                    for import_type, (earliest, _) in data_ranges.items()
-                },
-                **{
-                    f"{import_type}_latest_data_date": latest.isoformat()
-                    if latest
-                    else None
-                    for import_type, (_, latest) in data_ranges.items()
-                },
-                "purchase_number_integrity": purchase_integrity,
-            }
+    def _compute() -> list[dict]:
+        branches_query = list_retail_branches(db)
+        if user.branch_id is not None:
+            branches_query = branches_query.filter(Branch.id == user.branch_id)
+        branches = branches_query.all()
+        branch_ids = [b.id for b in branches]
+
+        latest_rows = (
+            db.query(
+                ImportBatch.branch_id,
+                ImportBatch.import_type,
+                func.max(ImportBatch.created_at).label("last_imported_at"),
+            )
+            .filter(
+                ImportBatch.status == ImportBatchStatus.COMPLETED,
+                ImportBatch.branch_id.in_(branch_ids),
+            )
+            .group_by(ImportBatch.branch_id, ImportBatch.import_type)
+            .all()
+            if branch_ids
+            else []
         )
-    return response
+        last_by_branch_and_type = {
+            (branch_id, import_type.value): utc_timestamp(last_imported_at)
+            for branch_id, import_type, last_imported_at in latest_rows
+            if branch_id is not None
+        }
+
+        ranges_by_branch = imported_data_date_ranges_by_branch(db, branch_ids)
+        integrity_by_branch = purchase_number_integrity_by_branch(
+            db, branch_ids, include_ignored=True
+        )
+
+        response: list[dict] = []
+        for branch in branches:
+            data_ranges = ranges_by_branch[branch.id]
+            sales_data_date = data_ranges["sales"][1]
+            inventory_data_date = data_ranges["inventory"][1]
+            purchase_integrity = integrity_by_branch[branch.id]
+            response.append(
+                {
+                    "branch_id": branch.id,
+                    "branch_name": branch.name,
+                    "sales_last_imported_at": last_by_branch_and_type.get(
+                        (branch.id, ImportType.SALES.value)
+                    ),
+                    "inventory_last_imported_at": last_by_branch_and_type.get(
+                        (branch.id, ImportType.INVENTORY.value)
+                    ),
+                    "purchase_last_imported_at": last_by_branch_and_type.get(
+                        (branch.id, ImportType.PURCHASE.value)
+                    ),
+                    "sales_data_date": sales_data_date.isoformat()
+                    if sales_data_date
+                    else None,
+                    "inventory_data_date": inventory_data_date.isoformat()
+                    if inventory_data_date
+                    else None,
+                    **{
+                        f"{import_type}_earliest_data_date": earliest.isoformat()
+                        if earliest
+                        else None
+                        for import_type, (earliest, _) in data_ranges.items()
+                    },
+                    **{
+                        f"{import_type}_latest_data_date": latest.isoformat()
+                        if latest
+                        else None
+                        for import_type, (_, latest) in data_ranges.items()
+                    },
+                    "purchase_number_integrity": purchase_integrity,
+                }
+            )
+        return response
+
+    return response_cache.cached(cache_key, _compute)
 
 
 @router.get("/data-version")
@@ -1084,44 +1128,125 @@ def get_import_data_version(
     return {"version": f"{created_at or ''}|{reverted_at or ''}|{batch_count}"}
 
 
+_HISTORY_STATUS_LABELS = {
+    "completed": "completed",
+    "reverted": "removed",
+    "reimported": "reimported",
+}
+
+
+def _history_type_label(import_type: str) -> str:
+    return "general file" if import_type == "general" else import_type
+
+
+def _cached_import_history(db: Session, branch_id: str | None) -> list[dict]:
+    cache_key = (
+        "imports_history",
+        branch_id,
+        response_cache.import_data_version(db, branch_id),
+    )
+
+    def _compute() -> list[dict]:
+        query = (
+            db.query(ImportBatch)
+            .options(
+                joinedload(ImportBatch.branch),
+                joinedload(ImportBatch.uploaded_by_user),
+                defer(ImportBatch.original_file),
+            )
+            .order_by(ImportBatch.created_at.desc())
+        )
+        if branch_id is not None:
+            query = query.filter(ImportBatch.branch_id == branch_id)
+        return [
+            {
+                "id": b.id,
+                "import_type": b.import_type.value,
+                "filename": b.filename,
+                "branch_name": b.branch.name if b.branch else None,
+                "uploaded_by_name": b.uploaded_by_user.name if b.uploaded_by_user else None,
+                "status": b.status.value,
+                "summary": b.summary,
+                "created_at": utc_timestamp(b.created_at),
+                "reverted_at": utc_timestamp(b.reverted_at) if b.reverted_at else None,
+                "storage_key": b.storage_key,
+                "has_file": bool(b.storage_key or b.original_file_size),
+            }
+            for b in query.all()
+        ]
+
+    return response_cache.cached(cache_key, _compute)
+
+
 @router.get("/history")
 def list_import_history(
     limit: int | None = None,
     offset: int = 0,
+    paged: bool = Query(False),
+    page: int = Query(1, ge=1),
+    page_size: int = Query(20, ge=1, le=200),
+    search: str | None = Query(None),
+    import_type: str | None = Query(None),
+    status_filter: str | None = Query(None, alias="status"),
+    branch: str | None = Query(None),
+    date_from: datetime.date | None = Query(None),
+    date_to: datetime.date | None = Query(None),
     user: User = Depends(get_current_app_user),
     db: Session = Depends(get_db),
-) -> list[dict]:
-    # The list never needs the raw file bytes; download endpoints load them separately.
-    query = (
-        db.query(ImportBatch)
-        .options(
-            joinedload(ImportBatch.branch),
-            joinedload(ImportBatch.uploaded_by_user),
-            defer(ImportBatch.original_file),
-        )
-        .order_by(ImportBatch.created_at.desc())
-    )
-    if user.branch_id is not None:
-        query = query.filter(ImportBatch.branch_id == user.branch_id)
-    if limit is not None:
-        query = query.limit(limit).offset(offset)
+) -> list[dict] | dict:
+    all_rows = _cached_import_history(db, user.branch_id)
+    if not paged:
+        if limit is None:
+            return all_rows
+        return all_rows[offset : offset + limit]
 
-    return [
-        {
-            "id": b.id,
-            "import_type": b.import_type.value,
-            "filename": b.filename,
-            "branch_name": b.branch.name if b.branch else None,
-            "uploaded_by_name": b.uploaded_by_user.name if b.uploaded_by_user else None,
-            "status": b.status.value,
-            "summary": b.summary,
-            "created_at": utc_timestamp(b.created_at),
-            "reverted_at": utc_timestamp(b.reverted_at) if b.reverted_at else None,
-            "storage_key": b.storage_key,
-            "has_file": bool(b.storage_key or b.original_file_size),
-        }
-        for b in query.all()
-    ]
+    types = sorted({row["import_type"] for row in all_rows if row.get("import_type")})
+    statuses = sorted({row["status"] for row in all_rows if row.get("status")})
+    filtered = all_rows
+    if import_type:
+        filtered = [r for r in filtered if r["import_type"] == import_type]
+    if status_filter:
+        filtered = [r for r in filtered if r["status"] == status_filter]
+    if branch:
+        filtered = [r for r in filtered if r["branch_name"] == branch]
+    if date_from or date_to:
+        from_iso = date_from.isoformat() if date_from else None
+        to_iso = date_to.isoformat() if date_to else None
+        filtered = [
+            r
+            for r in filtered
+            if (not from_iso or r["created_at"][:10] >= from_iso)
+            and (not to_iso or r["created_at"][:10] <= to_iso)
+        ]
+    if search and search.strip():
+        tokens = [tok.lower() for tok in search.strip().split() if tok]
+        matched = []
+        for row in filtered:
+            haystack = " ".join(
+                part
+                for part in (
+                    row.get("filename") or "",
+                    _history_type_label(row["import_type"]),
+                    row.get("branch_name") or "",
+                    row.get("uploaded_by_name") or "",
+                    _HISTORY_STATUS_LABELS.get(row["status"], row["status"]),
+                    row["created_at"][:10],
+                )
+                if part
+            ).lower()
+            if all(tok in haystack for tok in tokens):
+                matched.append(row)
+        filtered = matched
+
+    total = len(filtered)
+    start = (page - 1) * page_size
+    return {
+        "rows": filtered[start : start + page_size],
+        "total": total,
+        "has_any": len(all_rows) > 0,
+        "types": types,
+        "statuses": statuses,
+    }
 
 
 HISTORY_PAGE_SIZE = 50
@@ -1465,6 +1590,7 @@ def update_purchase_date(
     summary["purchase_date_source"] = "corrected"
     batch.summary = summary
     db.commit()
+    response_cache.clear_prefix("import_version")
     return {"purchase_date": purchase.purchase_date.isoformat()}
 
 
@@ -1607,7 +1733,7 @@ def download_clean_import_file(
     return Response(
         content=csv_data,
         media_type="text/csv",
-        headers={"Content-Disposition": f'attachment; filename="{clean_filename}"'},
+        headers={"Content-Disposition": safe_content_disposition(clean_filename, "import_clean.csv")},
     )
 
 
@@ -1640,7 +1766,7 @@ def download_import_batch_file(
             return Response(
                 content=data,
                 media_type=content_type,
-                headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+                headers={"Content-Disposition": safe_content_disposition(filename, f"import_{batch.id}.xlsx")},
             )
 
     if batch.original_file is not None:
@@ -1648,7 +1774,7 @@ def download_import_batch_file(
         return Response(
             content=batch.original_file,
             media_type=batch.original_file_content_type or "application/octet-stream",
-            headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+            headers={"Content-Disposition": safe_content_disposition(filename, f"import_{batch.id}")},
         )
 
     raise HTTPException(
@@ -1720,6 +1846,7 @@ def revert_import_batch(
     batch.reverted_at = utc_now()
     batch.reverted_by = user.id
     db.commit()
+    response_cache.clear_prefix("import_version")
 
     return {
         "id": batch.id,

@@ -61,7 +61,7 @@ describe("OpenLeftSection", () => {
         onOpenParty: () => undefined,
       }),
     );
-    expect(html).toContain("Open Aung&#x27;s outstanding orders");
+    expect(html).toContain("Open Aung&#x27;s unpaid orders");
     expect(html).toContain("<button");
   });
 });

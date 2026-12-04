@@ -286,6 +286,32 @@ export function DownloadIcon({
   );
 }
 
+export function PrinterIcon({
+  className = "w-5 h-5",
+}: {
+  className?: string;
+}): React.JSX.Element {
+  return (
+    <svg {...base} className={className}>
+      <path
+        d="M6 9V3h12v6M6 18H4a2 2 0 01-2-2v-5a2 2 0 012-2h16a2 2 0 012 2v5a2 2 0 01-2 2h-2"
+        stroke="currentColor"
+        strokeWidth="1.6"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <path
+        d="M6 14h12v7H6v-7z"
+        stroke="currentColor"
+        strokeWidth="1.6"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <circle cx="18" cy="12" r="1" fill="currentColor" />
+    </svg>
+  );
+}
+
 export function ChevronUpIcon({
   className = "w-4 h-4",
 }: {
@@ -1252,6 +1278,63 @@ export function SparklesIcon({
         stroke="currentColor"
         strokeWidth="1.6"
         strokeLinecap="round"
+      />
+    </svg>
+  );
+}
+
+export function InfoIcon({
+  className = "w-4 h-4",
+}: {
+  className?: string;
+}): React.JSX.Element {
+  return (
+    <svg {...base} className={className}>
+      <circle cx="12" cy="12" r="9" stroke="currentColor" strokeWidth="1.6" />
+      <path
+        d="M12 11v5M12 8h.01"
+        stroke="currentColor"
+        strokeWidth="1.8"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
+
+export function SortIcon({
+  className = "w-4 h-4",
+}: {
+  className?: string;
+}): React.JSX.Element {
+  return (
+    <svg {...base} className={className}>
+      <path
+        d="M8 7l4-4 4 4M8 17l4 4 4-4"
+        stroke="currentColor"
+        strokeWidth="1.6"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+export function MergeIcon({
+  className = "w-4 h-4",
+}: {
+  className?: string;
+}): React.JSX.Element {
+  return (
+    <svg {...base} className={className}>
+      <circle cx="6" cy="6" r="2" stroke="currentColor" strokeWidth="1.6" />
+      <circle cx="6" cy="18" r="2" stroke="currentColor" strokeWidth="1.6" />
+      <circle cx="18" cy="12" r="2" stroke="currentColor" strokeWidth="1.6" />
+      <path
+        d="M8 6h3a4 4 0 014 4v2M8 18h3a4 4 0 004-4v-2"
+        stroke="currentColor"
+        strokeWidth="1.6"
+        strokeLinecap="round"
+        strokeLinejoin="round"
       />
     </svg>
   );

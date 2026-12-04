@@ -97,6 +97,24 @@ class R2StorageService:
             logger.error("Unexpected error downloading %s from R2: %s", key, e)
             return None
 
+    def delete_file(self, key: str) -> bool:
+        """Deletes an object from the Cloudflare R2 bucket."""
+        client = self._get_client()
+        if client is None:
+            logger.warning("R2 storage client not configured; cannot delete %s", key)
+            return False
+
+        try:
+            client.delete_object(
+                Bucket=self.settings.r2_bucket,
+                Key=key,
+            )
+            logger.info("Successfully deleted %s from R2", key)
+            return True
+        except Exception as e:
+            logger.error("Failed to delete %s from R2: %s", key, e)
+            return False
+
 @lru_cache
 def get_storage_service() -> R2StorageService:
     return R2StorageService()

@@ -30,6 +30,7 @@ import {
 import {
   CloseIcon,
   PlusIcon,
+  SearchIcon,
   ShieldCheckIcon,
   TrashIcon,
   UsersIcon,
@@ -50,7 +51,13 @@ interface BranchOption {
 }
 
 type RoleValue =
-  "development" | "admin" | "retail_management" | "retail" | "wholesale";
+  | "development"
+  | "admin"
+  | "retail_management"
+  | "retail"
+  | "wholesale"
+  | "grocery_user"
+  | "grocery";
 
 const ROLE_OPTIONS: { value: RoleValue; label: string; description: string }[] =
   [
@@ -81,6 +88,11 @@ const ROLE_OPTIONS: { value: RoleValue; label: string; description: string }[] =
       label: "Wholesale management",
       description: "Full access to the wholesale workspace",
     },
+    {
+      value: "grocery_user",
+      label: "Grocery User",
+      description: "Access to Grocery branch only",
+    },
   ];
 
 interface Props {
@@ -89,7 +101,7 @@ interface Props {
 }
 
 function roleNeedsBranch(role: RoleValue): boolean {
-  return role === "wholesale";
+  return role === "wholesale" || role === "grocery_user" || role === "grocery";
 }
 
 const USER_CELL = `${CELL} !min-h-11 !py-2`;
@@ -124,6 +136,7 @@ export function UserManagementPage({
   const [savingId, setSavingId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
+  const [userSearch, setUserSearch] = useState("");
   const [isCreateOpen, setIsCreateOpen] = useState(false);
   const [passwordFor, setPasswordFor] = useState<ManagedUser | null>(null);
   const [newPassword, setNewPassword] = useState("");
@@ -368,23 +381,29 @@ export function UserManagementPage({
     users?.filter((account) => account.role === "admin").length ?? 0;
   const branchAssignedCount =
     users?.filter((account) => account.branch_id !== null).length ?? 0;
+  const filteredUsers = useMemo(() => {
+    if (!users) return null;
+    const q = userSearch.trim().toLowerCase();
+    if (!q) return users;
+    return users.filter(
+      (account) =>
+        account.name.toLowerCase().includes(q) ||
+        account.email.toLowerCase().includes(q) ||
+        account.role.toLowerCase().includes(q) ||
+        (account.branch_name || "").toLowerCase().includes(q),
+    );
+  }, [users, userSearch]);
 
   return (
-    <div className="flex w-full flex-col gap-5 px-1.5 pb-6 sm:px-2.5 lg:px-3">
-      <div className="flex flex-col justify-between gap-4 border-b border-border pb-4 sm:flex-row sm:items-start">
+    <div className="flex w-full flex-col gap-4 px-1.5 pt-5 pb-6 sm:px-2.5 lg:px-3">
+      <div className="flex flex-col justify-between gap-3 border-b border-border pb-4 sm:flex-row sm:items-center">
         <div>
           <h1 className="text-xl font-semibold tracking-tight text-text-primary">
             User management
           </h1>
-          <p className="mt-1 text-sm text-text-secondary">
+          <p className="mt-0.5 text-sm text-text-secondary">
             Invite your team, choose what they can access, and assign
             branch-based roles.
-          </p>
-          <p className="mt-2 text-xs text-text-muted">
-            {userCount} team members{" "}
-            <span className="px-1 text-border-strong">·</span> {adminCount}{" "}
-            administrators <span className="px-1 text-border-strong">·</span>{" "}
-            {branchAssignedCount} assigned to a branch
           </p>
         </div>
         <Button
@@ -392,9 +411,49 @@ export function UserManagementPage({
           onClick={() => {
             setIsCreateOpen(true);
           }}
+          className="h-9 px-3.5 cursor-pointer"
         >
           <PlusIcon className="h-4 w-4" /> Add user
         </Button>
+      </div>
+
+      {/* Search + Compact Stats Strip */}
+      <div className="flex flex-wrap items-center justify-between gap-2.5">
+        <div className="relative min-w-[220px] flex-1 max-w-md">
+          <SearchIcon className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-text-muted" />
+          <input
+            type="text"
+            value={userSearch}
+            onChange={(e) => setUserSearch(e.target.value)}
+            placeholder="Search by name, email, role, or branch..."
+            className="h-9 w-full rounded-xl border border-border bg-bg-subtle pl-9 pr-9 text-xs text-text-primary placeholder:text-text-muted focus:border-brand/50 focus:outline-none focus:ring-2 focus:ring-brand/20 transition-colors"
+          />
+          {userSearch && (
+            <button
+              type="button"
+              onClick={() => setUserSearch("")}
+              aria-label="Clear user search"
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 w-6 h-6 rounded-md text-text-muted hover:text-text-primary hover:bg-bg-base flex items-center justify-center cursor-pointer transition-colors"
+            >
+              <CloseIcon className="h-3.5 w-3.5" />
+            </button>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+          <span className="h-7 px-2.5 rounded-lg bg-bg-subtle border border-border/60 text-text-secondary inline-flex items-center gap-1.5 font-medium">
+            <span>Total Users</span>
+            <strong className="font-mono tabular-nums text-text-primary">{userCount}</strong>
+          </span>
+          <span className="h-7 px-2.5 rounded-lg bg-bg-subtle border border-border/60 text-text-secondary inline-flex items-center gap-1.5 font-medium">
+            <span>Admins</span>
+            <strong className="font-mono tabular-nums text-text-primary">{adminCount}</strong>
+          </span>
+          <span className="h-7 px-2.5 rounded-lg bg-brand/10 border border-brand/20 text-text-secondary inline-flex items-center gap-1.5 font-medium">
+            <span>Branch Assigned</span>
+            <strong className="font-mono tabular-nums text-brand">{branchAssignedCount}</strong>
+          </span>
+        </div>
       </div>
 
       {isCreateOpen && (
@@ -605,17 +664,21 @@ export function UserManagementPage({
         </div>
       )}
 
-      <Card className="overflow-hidden p-0">
-        {users === null ? (
+      <Card className="overflow-hidden rounded-lg p-0">
+        {filteredUsers === null ? (
           <div className="flex items-center justify-center py-16">
             <Spinner className="h-5 w-5 text-text-muted" />
           </div>
-        ) : users.length === 0 ? (
-          <div className="px-5 pb-5">
+        ) : filteredUsers.length === 0 ? (
+          <div className="px-5 py-6">
             <EmptyState
               icon={<UsersIcon />}
-              title="No accounts yet"
-              description="Create the first account above."
+              title={userSearch ? "No matching accounts" : "No accounts yet"}
+              description={
+                userSearch
+                  ? "Try clearing your search filter."
+                  : "Create the first account above."
+              }
             />
           </div>
         ) : (
@@ -636,11 +699,13 @@ export function UserManagementPage({
                 <Th className="w-48 !py-3" title={EDITABLE_COLUMN_HINT}>
                   Branch <EditMark />
                 </Th>
-                <Th className="w-[7rem] !py-3" aria-label="Actions" />
+                <Th className="w-[9rem] !py-3 text-center" aria-label="Actions">
+                  Actions
+                </Th>
               </Tr>
             </Thead>
             <Tbody>
-              {users.map((account, index) => {
+              {filteredUsers.map((account, index) => {
                 const original = savedUsers.get(account.id);
                 const dirty =
                   !original ||
@@ -648,8 +713,11 @@ export function UserManagementPage({
                   original.role !== account.role ||
                   original.branch_id !== account.branch_id;
                 return (
-                  <Tr key={account.id}>
-                    <Td className="!py-3 text-center font-mono text-[13px] text-text-muted">
+                  <Tr
+                    key={account.id}
+                    className={dirty ? "bg-brand/[0.04]" : undefined}
+                  >
+                    <Td className="!py-3 text-center font-mono tabular-nums text-[13px] text-text-muted">
                       {index + 1}
                     </Td>
                     <Td className={USER_CELL_TD}>
@@ -713,37 +781,39 @@ export function UserManagementPage({
                       </Select>
                     </Td>
                     <Td className="!px-2 !py-2 text-center align-middle whitespace-nowrap">
-                      <Button
-                        size="sm"
-                        variant="secondary"
-                        disabled={!dirty}
-                        loading={savingId === account.id}
-                        onClick={() => void saveUser(account)}
-                        className="mr-1 h-6 px-2 text-[13px]"
-                      >
-                        Save
-                      </Button>
-                      <button
-                        type="button"
-                        title="Change password"
-                        aria-label={`Change ${account.name}'s password`}
-                        onClick={() => {
-                          setPasswordFor(account);
-                        }}
-                        className="rounded p-1.5 text-text-muted transition-colors hover:bg-bg-raised hover:text-text-primary"
-                      >
-                        <ShieldCheckIcon className="h-4 w-4" />
-                      </button>
-                      <button
-                        type="button"
-                        title="Delete account"
-                        aria-label={`Delete ${account.name}'s account`}
-                        disabled={deletingId === account.id}
-                        onClick={() => void deleteUser(account)}
-                        className="rounded p-1.5 text-text-muted transition-colors hover:bg-error-subtle hover:text-error"
-                      >
-                        <TrashIcon className="h-4 w-4" />
-                      </button>
+                      <div className="inline-flex items-center gap-1">
+                        <Button
+                          size="sm"
+                          variant={dirty ? "primary" : "secondary"}
+                          disabled={!dirty}
+                          loading={savingId === account.id}
+                          onClick={() => void saveUser(account)}
+                          className="h-8 px-3 text-xs cursor-pointer"
+                        >
+                          Save
+                        </Button>
+                        <button
+                          type="button"
+                          title="Change password"
+                          aria-label={`Change ${account.name}'s password`}
+                          onClick={() => {
+                            setPasswordFor(account);
+                          }}
+                          className="w-8 h-8 rounded-lg text-text-muted transition-colors hover:bg-bg-raised hover:text-text-primary flex items-center justify-center cursor-pointer"
+                        >
+                          <ShieldCheckIcon className="h-4 w-4" />
+                        </button>
+                        <button
+                          type="button"
+                          title="Delete account"
+                          aria-label={`Delete ${account.name}'s account`}
+                          disabled={deletingId === account.id}
+                          onClick={() => void deleteUser(account)}
+                          className="w-8 h-8 rounded-lg text-text-muted transition-colors hover:bg-rose-500/10 hover:text-rose-600 dark:hover:text-rose-400 flex items-center justify-center cursor-pointer"
+                        >
+                          <TrashIcon className="h-4 w-4" />
+                        </button>
+                      </div>
                     </Td>
                   </Tr>
                 );
@@ -751,8 +821,8 @@ export function UserManagementPage({
               <Tr className="bg-bg-subtle font-semibold">
                 <Td className="!py-2" />
                 <Td className="!py-2 text-[13px]">Total</Td>
-                <Td className="!py-2 font-mono text-[13px]" colSpan={4}>
-                  {userCount} accounts
+                <Td className="!py-2 font-mono tabular-nums text-[13px]" colSpan={4}>
+                  {filteredUsers.length} accounts
                 </Td>
               </Tr>
             </Tbody>

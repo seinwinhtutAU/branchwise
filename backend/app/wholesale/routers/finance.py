@@ -58,7 +58,7 @@ def customer_finance_rows(
             "order_date": order.order_date,
             "total_pairs": total_pairs,
             "delivered_pairs": delivered_pairs,
-            "remaining_to_deliver_pairs": max(0, total_pairs - delivered_pairs),
+            "remaining_to_deliver_pairs": max(0, total_pairs - delivered_pairs - sum(line.lost_quantity_pairs for line in order.lines)),
             "paid_pairs": paid_pairs,
             "delivered_but_unpaid_pairs": max(0, delivered_pairs - paid_pairs),
             "total_amount": totals["total"],

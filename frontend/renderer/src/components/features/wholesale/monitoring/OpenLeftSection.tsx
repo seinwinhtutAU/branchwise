@@ -101,7 +101,7 @@ export function OpenPartiesCard({
                   )}
                   aria-label={
                     onOpenParty
-                      ? `Open ${row.name}'s outstanding ${parties.noun}s`
+                      ? `Open ${row.name}'s unpaid ${parties.noun}s`
                       : undefined
                   }
                 >

@@ -34,6 +34,14 @@ const api = {
   restartAndInstall: (): void => {
     ipcRenderer.send("app:restart-and-install");
   },
+  savePdf: (
+    defaultFilename?: string,
+  ): Promise<{
+    success: boolean;
+    filePath?: string;
+    cancelled?: boolean;
+    error?: string;
+  }> => ipcRenderer.invoke("print:save-pdf", defaultFilename),
 };
 
 if (process.contextIsolated) {

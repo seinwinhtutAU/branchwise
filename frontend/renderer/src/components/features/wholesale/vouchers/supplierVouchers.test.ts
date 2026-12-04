@@ -26,24 +26,24 @@ const allMoved = (
 });
 
 describe("voucherStage", () => {
-  it("is Moved to warehouse only when everything is moved and counted", () => {
+  it("is Stocked in warehouse only when everything is moved and counted", () => {
     const done = voucher({ to_move_pairs: 0, to_count_pairs: 0 });
-    expect(voucherStage(done, [], [allMoved(312)])).toBe("Moved to warehouse");
+    expect(voucherStage(done, [], [allMoved(312)])).toBe("Stocked in warehouse");
   });
 
-  it("is Partly moved to warehouse when the move has not been counted where it went", () => {
+  it("is Partly stocked in warehouse when the move has not been counted where it went", () => {
     const waiting = voucher({ to_move_pairs: 0, to_count_pairs: 312 });
-    expect(voucherStage(waiting, [], [allMoved(null)])).toBe("Partly moved to warehouse");
+    expect(voucherStage(waiting, [], [allMoved(null)])).toBe("Partly stocked in warehouse");
   });
 
-  it("looks at the voucher's own moves too, so an old copy cannot say Moved to warehouse", () => {
+  it("looks at the voucher's own moves too, so an old copy cannot say Stocked in warehouse", () => {
     const stale = voucher({ to_move_pairs: 0, to_count_pairs: 0 });
-    expect(voucherStage(stale, [], [allMoved(null)])).toBe("Partly moved to warehouse");
+    expect(voucherStage(stale, [], [allMoved(null)])).toBe("Partly stocked in warehouse");
   });
 
-  it("is never Moved to warehouse when the voucher does not say how much is left to move", () => {
+  it("is never Stocked in warehouse when the voucher does not say how much is left to move", () => {
     expect(voucherStage(voucher(), [], [])).toBe("Counted at receiving");
-    expect(voucherStage(voucher(), [], [allMoved(null)])).toBe("Partly moved to warehouse");
+    expect(voucherStage(voucher(), [], [allMoved(null)])).toBe("Partly stocked in warehouse");
   });
 
   it("is Counted at receiving while products still wait at the gate", () => {

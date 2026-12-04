@@ -26,9 +26,33 @@ function shouldStore(response: Response): boolean {
   return response.ok && contentType.includes("application/json");
 }
 
-/** Sets the user namespace before any authenticated reads happen. */
-export function setOfflineReadCacheScope(userId: string | null): void {
-  activeScope = userId;
+/** Sets the user (and optional workspace/branch) namespace before any authenticated reads happen. */
+export function setOfflineReadCacheScope(
+  userId: string | null,
+  branchScope?: string | null,
+): void {
+  if (!userId) {
+    activeScope = null;
+    return;
+  }
+  activeScope = branchScope ? `${userId}::${branchScope}` : userId;
+}
+
+/** Remove cached offline API entries matching a URL substring (e.g. after a local write). */
+export async function invalidateOfflineReadPrefix(urlPrefix: string): Promise<void> {
+  const name = cacheName();
+  if (!name || !cacheStorageAvailable()) return;
+  try {
+    const cache = await window.caches.open(name);
+    const keys = await cache.keys();
+    await Promise.all(
+      keys
+        .filter((req) => req.url.includes(urlPrefix))
+        .map((req) => cache.delete(req)),
+    );
+  } catch {
+    // Cache Storage is a best-effort fallback.
+  }
 }
 
 /** Remove this account's local API responses when it signs out. */

@@ -117,7 +117,7 @@ def test_an_order_with_deliveries_cannot_be_cancelled(
 
     refused = authed_client.post(f"/api/wholesale/orders/{order['order_id']}/cancel")
     assert refused.status_code == 422
-    assert "already gone out" in refused.json()["detail"]
+    assert "already been delivered" in refused.json()["detail"]
 
 
 def test_an_untouched_order_can_still_be_cancelled(

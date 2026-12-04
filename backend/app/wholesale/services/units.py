@@ -24,11 +24,9 @@ def priced_amount(
     price: int | float,
     conversions: dict[str, int] | None = None,
 ) -> float:
-    """Returns the amount for pairs stored at a price quoted in ``unit``.
+    """Returns the amount for pairs stored at the business's always-per-pair price.
 
-    Quantities are persisted in pairs, while staff enter a price per pair, set, or
-    dozen. Keeping that conversion here ensures every total respects the unit the
-    line was quoted in.
+    The line unit is only how staff enter and read its quantity. It never changes the
+    meaning of a buying or selling price, which is always for one pair.
     """
-    rates = conversions or {entry.value: pairs for entry, pairs in PAIRS_PER.items()}
-    return quantity_pairs / rates[unit.value] * price
+    return quantity_pairs * price

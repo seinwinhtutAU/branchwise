@@ -17,15 +17,31 @@ def _action_values(actions: set) -> list[str]:
     return sorted(action.value for action in actions)
 
 
+_ACTION_PAST_PARTICIPLE = {
+    "edit": "edited",
+    "delete": "deleted",
+    "receive": "received",
+    "deliver": "delivered",
+    "allocate": "allocated",
+    "cancel": "cancelled",
+    "write_off": "written off",
+    "add_payment": "paid",
+    "delete_payment": "payment-deleted",
+}
+
+
 def _guard_allowed(allowed_map: dict[str, set], status_str: str, action, entity_label: str) -> None:
     """The generic half of every assert_can_perform_*_action guard: once an entity's own
     earlier, state-specific checks have passed, this is what actually stops an action the
     state table doesn't list for the current status."""
     allowed = allowed_map.get(status_str, set())
     if action not in allowed:
+        action_past = _ACTION_PAST_PARTICIPLE.get(action.value, f"{action.value}ed")
         raise HTTPException(
             status.HTTP_409_CONFLICT,
-            f"Action '{action.value}' is not allowed for {entity_label} in '{status_str}' status.",
+            f"Action '{action.value}' is not allowed for {entity_label} in '{status_str}' status. "
+            f"Resolution: This record cannot be {action_past} while in '{status_str}' status. "
+            f"Please review the record history or revert downstream operations before attempting this action.",
         )
 
 
@@ -96,7 +112,8 @@ def assert_can_perform_shipment_action(
     if has_receiving and action is ShipmentAction.DELETE:
         raise HTTPException(
             status.HTTP_409_CONFLICT,
-            f"Cannot {action.value} this shipment because it already has a receiving recorded against it.",
+            f"Cannot {action.value} this shipment because it already has a receiving recorded against it. "
+            "Resolution: Open this voucher's Shipping & receiving tab and delete or unlink the receiving first.",
         )
     _guard_allowed(ALLOWED_SHIPMENT_ACTIONS, status_str, action, "shipment")
 
@@ -139,7 +156,9 @@ ALLOWED_ORDER_ACTIONS: dict[str, set[OrderAction]] = {
     },
     OrderStatus.PARTLY_DELIVERED.value: {
         # Partially delivered orders cannot be cancelled or deleted without rolling back deliveries.
-        # Lines with deliveries cannot be replaced, but owed remaining stock can still be allocated.
+        # Lines with deliveries cannot be reduced below delivered quantities, but customer info,
+        # undelivered quantities, and new lines can still be edited.
+        OrderAction.EDIT,
         OrderAction.ALLOCATE,
         OrderAction.DELIVER,
         OrderAction.ADD_PAYMENT,
@@ -186,22 +205,31 @@ def assert_can_perform_order_action(
     if status_str == OrderStatus.CANCELLED.value and action != OrderAction.DELETE:
         raise HTTPException(
             status.HTTP_409_CONFLICT,
-            f"Cannot {action.value} a cancelled customer order.",
+            f"Cannot {action.value} a cancelled customer order. "
+            "Resolution: Cancelled orders are archived and cannot be modified. Create a new order if additional items are needed.",
         )
     if status_str == OrderStatus.FULFILLED.value and action not in (OrderAction.ADD_PAYMENT,):
         raise HTTPException(
             status.HTTP_409_CONFLICT,
-            f"Cannot {action.value} a fulfilled customer order.",
+            f"Cannot {action.value} a fulfilled customer order. "
+            "Resolution: All goods have already been delivered. Undo or remove deliveries under Deliveries first.",
         )
     if action == OrderAction.DELETE and (has_payments or has_movements):
+        reasons = []
+        if has_payments:
+            reasons.append("recorded payments")
+        if has_movements:
+            reasons.append("stock movements")
         raise HTTPException(
             status.HTTP_409_CONFLICT,
-            "Cannot delete an order that has recorded payments or stock movements.",
+            f"Cannot delete an order that has {' or '.join(reasons)}. "
+            "Resolution: 1) Remove all payments under Payments. 2) Undo or remove any deliveries under Deliveries before deleting this order.",
         )
     if action == OrderAction.CANCEL and has_movements:
         raise HTTPException(
             status.HTTP_422_UNPROCESSABLE_CONTENT,
-            "Some of this order has already gone out to the customer. Take those deliveries back before cancelling it.",
+            "Some of this order has already been delivered to the customer. "
+            "Resolution: Undo or remove those deliveries under Deliveries before cancelling this order.",
         )
     _guard_allowed(ALLOWED_ORDER_ACTIONS, status_str, action, "customer order")
 
@@ -271,7 +299,8 @@ def assert_can_perform_receiving_action(
     if action == ReceivingAction.DELETE and opened_packages_count > 0:
         raise HTTPException(
             status.HTTP_409_CONFLICT,
-            "Cannot delete a receiving that has opened packages. Close or remove package contents first.",
+            f"Cannot delete a receiving that has opened packages ({opened_packages_count} opened). "
+            "Resolution: Re-close or remove counted items from all packages under this receiving before deleting it.",
         )
     _guard_allowed(ALLOWED_RECEIVING_ACTIONS, status_str, action, "receiving")
 
@@ -324,10 +353,11 @@ ALLOWED_VOUCHER_ACTIONS: dict[str, set[VoucherAction]] = {
         VoucherAction.DELETE,
     },
     VoucherStatus.SETTLED.value: {
-        # A completed goods workflow must not prevent a finance correction.  The
-        # payment service still rejects every positive amount once the voucher is
-        # fully paid, so this cannot create an overpayment.
+        # Settled vouchers remain editable within received, delivered, and payment-floor
+        # protections so pricing, discount, or line corrections never deadlock the record.
+        VoucherAction.EDIT,
         VoucherAction.ADD_PAYMENT,
+        VoucherAction.DELETE_PAYMENT,
         VoucherAction.WRITE_OFF,
     },
 }
@@ -375,16 +405,22 @@ def assert_can_perform_voucher_action(
     """Action guard: raises 409 Conflict if attempting an illegal supplier voucher action."""
     if action == VoucherAction.DELETE:
         reasons = []
+        steps = []
         if has_shipments:
             reasons.append("recorded shipments")
+            steps.append("delete or unlink linked shipments in this voucher's Shipping & receiving tab")
         if has_receivings:
             reasons.append("gate receivings")
+            steps.append("delete gate receivings in this voucher's Shipping & receiving tab")
         if has_payments:
             reasons.append("recorded payments")
+            steps.append("delete recorded supplier payments in the Payments & costs tab")
         if reasons:
+            steps_str = "; ".join(f"Step {i+1}: {step}" for i, step in enumerate(steps))
             raise HTTPException(
                 status.HTTP_409_CONFLICT,
-                f"Cannot delete a voucher that has {' and '.join(reasons)}. Remove downstream records first.",
+                f"Cannot delete a voucher that has {' and '.join(reasons)}. "
+                f"Resolution: {steps_str} before deleting this voucher.",
             )
 
     _guard_allowed(ALLOWED_VOUCHER_ACTIONS, status_str, action, "supplier voucher")

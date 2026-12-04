@@ -16,6 +16,14 @@ describe("Quantity and Synthetic Color Formatting", () => {
     expect(colorQtyProblem("brown20s,tan10s")).toBeNull();
   });
 
+  it("validates custom colors with parentheses, slashes, and hyphens", () => {
+    expect(colorQtyProblem("mix(no white)8s")).toBeNull();
+    expect(colorQtyProblem("Mix(No White)8s")).toBeNull();
+    expect(colorQtyProblem("Mix (No White) 8s")).toBeNull();
+    expect(colorQtyProblem("off-white10s")).toBeNull();
+    expect(colorQtyProblem("navy/white5s")).toBeNull();
+  });
+
   it("flags empty or corrupt manual inputs while synthetic ones stay valid", () => {
     expect(colorQtyProblem("10s")).not.toBeNull();
     expect(colorQtyProblem("standard10s")).toBeNull();

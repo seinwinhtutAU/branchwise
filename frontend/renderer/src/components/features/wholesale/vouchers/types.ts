@@ -1,9 +1,7 @@
-import {} from "zod";
 import {
   DEFAULT_CURRENCY,
   type CurrencyCode,
 } from "@renderer/components/features/wholesale/shared/currency";
-import { type ProductGroup } from "@renderer/components/features/wholesale/shared/products";
 import {
   type PaymentStatus,
   nextReference,
@@ -15,7 +13,7 @@ import {
 
 export { RECEIVING_STATUSES };
 import {
-  formatSets,
+  formatTotalSets,
   PAIRS_PER,
 } from "@renderer/components/features/wholesale/shared/units";
 
@@ -26,7 +24,7 @@ export type View = "list" | "to_order" | "detail" | "new";
 export type PayFilter = PaymentStatus | "all";
 
 export const PAYMENT_LABELS: Record<PaymentStatus, string> = {
-  unpaid: "Not paid",
+  unpaid: "Unpaid",
   partial: "Partly paid",
   paid: "Paid",
 };
@@ -51,7 +49,7 @@ export const PAYMENT_STYLES: Record<
 
 export const PAYMENT_STATUSES: PaymentStatus[] = ["unpaid", "partial", "paid"];
 
-export const sets = (qty: number): string => formatSets(qty);
+export const sets = (qty: number): string => formatTotalSets(qty);
 
 export function nextVoucherNo(vouchers: SupplierVoucher[]): string {
   return nextReference(
@@ -82,7 +80,8 @@ export interface OpenOrderLine {
   supplier_name: string;
   stock_code: string;
   description: string;
-  product_group: ProductGroup;
+  product_group: string;
+  inventory_groups?: string[];
   color_breakdown: string;
   unit: "pair" | "set" | "dozen";
   remaining: number;
@@ -92,8 +91,10 @@ export interface DraftLine {
   /** Keeps the row's identity between renders while the spreadsheet edits it. */
   row_id?: string;
   stock_code: string;
+  display_stock_code?: string;
   description: string;
-  product_group: ProductGroup;
+  product_group: string;
+  inventory_groups?: string[];
   color_breakdown: string;
   unit: "pair" | "set" | "dozen";
   unit_conversions: { pair: number; set: number; dozen: number };
@@ -101,12 +102,20 @@ export interface DraftLine {
   buying_price: string;
   original_buying_price: string;
   exchange_rate: string;
+  customer_name?: string;
+  selling_currency_code?: CurrencyCode;
+  selling_price?: string;
+  original_selling_price?: string;
+  selling_exchange_rate?: string;
+  delivered_quantity_pairs?: number;
+  color_override?: boolean;
   /** The customer-order lines this line is being bought for (kept through the draft). */
   for_order_lines?: { order_line_id: string; quantity_pairs: number }[];
 }
 
 export const EMPTY_LINE: DraftLine = {
   stock_code: "",
+  display_stock_code: "",
   description: "",
   product_group: "man",
   color_breakdown: "",
@@ -116,6 +125,13 @@ export const EMPTY_LINE: DraftLine = {
   buying_price: "",
   original_buying_price: "",
   exchange_rate: "",
+  customer_name: "",
+  selling_currency_code: DEFAULT_CURRENCY,
+  selling_price: "",
+  original_selling_price: "",
+  selling_exchange_rate: "",
+  delivered_quantity_pairs: 0,
+  color_override: false,
 };
 
 export const STEPS = ["Supplier", "Products", "Review"] as const;

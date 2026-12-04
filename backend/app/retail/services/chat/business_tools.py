@@ -860,13 +860,13 @@ def _wholesale_tools(db: Session, user: User, sources: list[ToolSource]) -> list
         for supplier, items in by_supplier.items():
             total_sets = sum(row["short_sets"] for row, _ in items)
             priced = [(row, cost) for row, cost in items if cost]
-            spend = sum(row["short_sets"] * cost["buying_per_set"] for row, cost in priced)
+            spend = sum(row["short_sets"] * 6 * cost["buying_per_pair"] for row, cost in priced)
             head = f"## {supplier}: {len(items)} product(s), {total_sets:g} sets"
             if priced:
                 head += f", about {_ks(spend)} at the latest buying prices"
             lines.append(head)
             for row, cost in items:
-                price = f", {_ks(cost['buying_per_set'])} a set (voucher {cost['voucher_no']})" if cost else ", no buying price known"
+                price = f", {_ks(cost['buying_per_pair'])} a pair (voucher {cost['voucher_no']})" if cost else ", no buying price known"
                 lines.append(f"- {row['stock_code']} {row['product']}: buy {row['short_sets']:g} sets{price}")
         lines.append(
             "Sets are what customers are short of after the warehouses and what is on its way. The price is the latest "

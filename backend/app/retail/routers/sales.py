@@ -86,7 +86,13 @@ def list_sales(
         query = query.offset((page - 1) * page_size).limit(page_size)
     line_rows = query.all()
 
-    price_for = sale_line_pricer(db, {product.id for _, _, product, _ in line_rows})
+    row_dates = [sale.sale_date for _, sale, _, _ in line_rows]
+    price_for = sale_line_pricer(
+        db,
+        {product.id for _, _, product, _ in line_rows},
+        date_from=min(row_dates) if row_dates else None,
+        date_to=max(row_dates) if row_dates else None,
+    )
 
     rows = []
     for sale_line, sale, product, branch_row in line_rows:

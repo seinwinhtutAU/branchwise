@@ -13,8 +13,10 @@ import { useEffect, useRef, useState } from "react";
 import { cn } from "@renderer/lib/utils";
 import { copyText } from "@renderer/lib/clipboard";
 import { useToast } from "@renderer/lib/useToast";
+import { Button } from "@renderer/components/ui/Button";
 import { InfoLabel } from "@renderer/components/ui/InfoTooltip";
-import { CheckIcon, CopyIcon, PencilIcon } from "@renderer/components/ui/icons";
+import { CheckIcon, CopyIcon, MoreVerticalIcon, PencilIcon } from "@renderer/components/ui/icons";
+import { useDismissableMenu } from "./useDismissableMenu";
 
 // The pieces every wholesale screen is built from. They lived in four copies, one per
 // page, which is exactly how the four screens kept drifting apart: a fix to one never
@@ -312,10 +314,12 @@ export function StepBar({
   steps,
   step,
   presentation = "default",
+  onStepClick,
 }: {
   steps: readonly string[];
   step: number;
   presentation?: "default" | "bar";
+  onStepClick?: (index: number) => void;
 }): React.JSX.Element {
   return (
     <ol
@@ -328,25 +332,42 @@ export function StepBar({
       {steps.map((label, index) => {
         const done = index < step;
         const active = index === step;
+        const clickable = done && Boolean(onStepClick);
         return (
           <li key={label} className="flex items-center">
             <span
+              role={clickable ? "button" : undefined}
+              tabIndex={clickable ? 0 : undefined}
+              onClick={clickable ? () => onStepClick?.(index) : undefined}
+              onKeyDown={
+                clickable
+                  ? (e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        onStepClick?.(index);
+                      }
+                    }
+                  : undefined
+              }
               className={cn(
                 "w-9 h-9 rounded-full border-2 flex items-center justify-center text-sm font-semibold",
                 "transition-colors duration-150 motion-reduce:transition-none",
                 done && "bg-success border-success text-white",
                 active && "bg-brand border-brand text-white",
                 !done && !active && "bg-bg-base border-border text-text-muted",
+                clickable && "cursor-pointer hover:opacity-90",
               )}
             >
               {done ? <CheckIcon className="w-4 h-4" /> : index + 1}
             </span>
             <span
+              onClick={clickable ? () => onStepClick?.(index) : undefined}
               className={cn(
                 "ml-3 text-sm font-semibold",
                 active && "text-brand",
                 done && "text-success",
                 !done && !active && "text-text-muted",
+                clickable && "cursor-pointer hover:underline",
               )}
             >
               {label}
@@ -397,6 +418,74 @@ export function MenuItem({
       {icon ?? <span className="w-4" />}
       {label}
     </button>
+  );
+}
+
+export interface ActionsMenuEntry {
+  key: string;
+  label: string;
+  icon?: React.ReactNode;
+  danger?: boolean;
+  onSelect: () => void;
+}
+
+/** Compact three-dots overflow menu using FloatingLayer + MenuItem. */
+export function ActionsMenu({
+  ariaLabel = "Actions",
+  items,
+  disabled = false,
+  variant = "secondary",
+  className,
+}: {
+  ariaLabel?: string;
+  items: ActionsMenuEntry[];
+  disabled?: boolean;
+  variant?: "secondary" | "ghost";
+  className?: string;
+}): React.JSX.Element | null {
+  const { open, setOpen, ref, toggle } = useDismissableMenu();
+  if (items.length === 0) return null;
+
+  return (
+    <div className={cn("relative inline-flex", className)} ref={ref}>
+      <Button
+        type="button"
+        size="sm"
+        variant={variant}
+        disabled={disabled}
+        aria-label={ariaLabel}
+        aria-expanded={open}
+        onClick={(event) => {
+          event.stopPropagation();
+          toggle();
+        }}
+        className="h-8 w-8 px-0 text-text-muted hover:text-text-primary"
+      >
+        <MoreVerticalIcon className="h-4 w-4" />
+      </Button>
+      {open && (
+        <FloatingLayer
+          anchorRef={ref}
+          align="right"
+          className="min-w-44 bg-bg-base border border-border rounded-lg shadow-lg py-1 animate-fade-in"
+        >
+          <div>
+            {items.map((item) => (
+              <MenuItem
+                key={item.key}
+                icon={item.icon}
+                label={item.label}
+                danger={item.danger}
+                onClick={() => {
+                  setOpen(false);
+                  item.onSelect();
+                }}
+              />
+            ))}
+          </div>
+        </FloatingLayer>
+      )}
+    </div>
   );
 }
 
@@ -463,7 +552,7 @@ export function FloatingLayer({
 }
 
 export * from "./formFields";
-export * from "./journeyVisuals";
+
 
 /** A small pencil after a column heading: the cells in this column can be typed in. Columns
  *  without it are worked out by the app, or only for reading. */

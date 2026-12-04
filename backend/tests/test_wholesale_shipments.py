@@ -246,10 +246,6 @@ def test_shipment_package_correction_does_not_create_issue(
         "/api/wholesale/write-offs", params={"search": shipment["shipment_no"]}
     ).json()
     assert len(records) == 0
-    issues = authed_client.get(
-        "/api/wholesale/issues", params={"reference": shipment["shipment_no"]}
-    ).json()
-    assert len(issues) == 0
 
 
 def test_places_cannot_send_more_than_available_after_handling(
@@ -479,9 +475,11 @@ def test_two_roads_can_meet_again_at_one_place(authed_client: TestClient, db_ses
     assert updated.status_code == 200, updated.text
     assert _by_name(updated.json())["Mandalay Gate"]["extra_parents"] == links
 
-    # More arriving than the two roads sent is refused.
+    # More arriving at an intermediate non-gate stop than the road sent is refused.
+    bad_mid = merge_stops()
+    bad_mid[1]["packages_received"] = 9
     too_many = authed_client.post(
-        "/api/wholesale/shipments", json=_shipment_payload(stops=merge_stops(arrived=9))
+        "/api/wholesale/shipments", json=_shipment_payload(stops=bad_mid)
     )
     assert too_many.status_code == 422
 
@@ -766,7 +764,7 @@ def test_delete_guarded_when_receiving_exists(authed_client: TestClient, db_sess
             receiving_no="RCV-260827-0001",
             voucher_no="VCH-260825-0001",
             supplier_name="Goody Factory",
-            gate="Downtown Gate",
+            gate="Downtown Rd",
             shipment_no=created["shipment_no"],
             shipment_id=shipment_id,
             stop_id=created["stops"][0]["stop_id"],
@@ -937,3 +935,103 @@ def test_receiving_gate_syncs_between_voucher_shipment_and_receiving(
     db_session.refresh(voucher)
     assert receiving.gate == "Gate 2"
     assert voucher.receiving_gate == "Gate 2"
+
+
+def test_receiving_gate_supports_more_or_fewer_packages_than_sent_and_stays_synced(
+    authed_client: TestClient, db_session: Session
+):
+    _setup(db_session)
+    # 1. Supplier sent 2 packages, but 3 arrived at the receiving gate due to repacking
+    created = authed_client.post(
+        "/api/wholesale/shipments",
+        json=_shipment_payload(
+            total_packages=2,
+            packages_sent_by_cargo=2,
+            stops=[{**_stop("Gate 1", None, 3, gate=True), "packages_sent": 2}],
+        ),
+    )
+    assert created.status_code == 201, created.text
+    shipment = created.json()
+    gate_stop = shipment["stops"][0]
+    assert shipment["total_packages"] == 2
+    assert gate_stop["packages_sent"] == 2
+    assert gate_stop["packages_received"] == 3
+
+    # 2. Start receiving with 2 initial packages, then add a 3rd opened package in Receiving
+    rcv_res = authed_client.post(
+        "/api/wholesale/receivings",
+        json={
+            "shipment_id": shipment["shipment_id"],
+            "stop_id": gate_stop["stop_id"],
+            "gate": "Gate 1",
+            "received_on": "2026-09-12",
+            "total_packages": 2,
+            "total_quantity_pairs": 12,
+            "total_unit": "set",
+        },
+    )
+    assert rcv_res.status_code == 201
+    rcv = rcv_res.json()
+
+    # Stop immediately reflects 2 packages from Receiving
+    stop_row = db_session.get(ShipmentStop, gate_stop["stop_id"])
+    assert stop_row.packages_received == 2
+
+    added = authed_client.patch(
+        f"/api/wholesale/receivings/{rcv['receiving_id']}",
+        json={"total_packages": 3},
+    )
+    assert added.status_code == 200
+    pkg3 = added.json()["packages"][2]
+    authed_client.patch(
+        f"/api/wholesale/receivings/{rcv['receiving_id']}/packages/{pkg3['package_id']}",
+        json={
+            "opened": True,
+            "received_on": "2026-09-12",
+            "items": [
+                {
+                    "stock_code": "A1001",
+                    "description": "Sandal",
+                    "product_group": "man",
+                    "color_breakdown": "black1s",
+                    "quantity": 1,
+                    "unit": "set",
+                }
+            ],
+        },
+    )
+
+    db_session.refresh(stop_row)
+    assert stop_row.packages_received == 3
+
+    # 3. Editing unrelated shipment details (e.g., carrier_name / stop list) succeeds without 409
+    #    and preserves all 3 Receiving packages (even though supplier sent 2).
+    patch_shp = authed_client.patch(
+        f"/api/wholesale/shipments/{shipment['shipment_id']}",
+        json={
+            "carrier_name": "Updated Cargo",
+            "stops": [
+                {
+                    "key": gate_stop["stop_id"],
+                    "stop_name": "Gate 1",
+                    "carrier_name": "",
+                    "packages_received": 2,
+                    "packages_sent": 2,
+                    "is_gate": True,
+                }
+            ],
+        },
+    )
+    assert patch_shp.status_code == 200, patch_shp.text
+    assert patch_shp.json()["stops"][0]["packages_received"] == 3
+    assert patch_shp.json()["total_packages"] == 2
+
+    # 4. Deleting packages in Receiving syncs back to the route stop down to 0 packages
+    for pkg in added.json()["packages"]:
+        del_pkg = authed_client.delete(
+            f"/api/wholesale/receivings/{rcv['receiving_id']}/packages/{pkg['package_id']}"
+        )
+        assert del_pkg.status_code == 200
+
+    db_session.refresh(stop_row)
+    assert stop_row.packages_received == 0

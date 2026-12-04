@@ -64,6 +64,7 @@ def list_daily_costs(
     return {
         "rows": [
             {
+                "id": record.id,
                 "Date": record.cost_date.isoformat(),
                 "Branch": record.branch,
                 "DailyUsage": record.usage,

@@ -67,9 +67,12 @@ def resolve_money(
                 status.HTTP_422_UNPROCESSABLE_CONTENT,
                 "An MMK amount cannot also carry an original amount or exchange rate",
             )
-        if mmk_amount is None:
-            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "An MMK amount is required")
-        return code, _to_decimal(mmk_amount), None, None
+        if mmk_amount is None or (isinstance(mmk_amount, str) and mmk_amount.strip() == ""):
+            return code, Decimal("0.00"), None, None
+        val = _to_decimal(mmk_amount)
+        if val < 0:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Amount cannot be negative")
+        return code, val, None, None
 
     if original_amount is None or exchange_rate is None:
         raise HTTPException(
@@ -82,4 +85,11 @@ def resolve_money(
     original = _to_decimal(original_amount)
     if original < 0:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Original amount cannot be negative")
-    return code, kyat_amount(original, rate), original, rate
+
+    computed = kyat_amount(original, rate)
+    if mmk_amount is not None:
+        explicit = _to_decimal(mmk_amount).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        if abs(explicit - computed) <= Decimal("0.05"):
+            return code, explicit, original, rate
+
+    return code, computed, original, rate

@@ -53,7 +53,6 @@ TOOL_LABELS = {
     "get_wholesale_cost": "Checking wholesale cost",
     "get_wholesale_inventory": "Checking wholesale inventory",
     "get_wholesale_customers": "Checking wholesale customers",
-    "get_wholesale_price_suggestion": "Working out a selling price",
     "get_wholesale_customers_owing": "Checking what wholesale customers owe",
     "get_wholesale_suppliers_owed": "Checking what is owed to suppliers",
     "get_wholesale_next_steps": "Checking what is next in wholesale",

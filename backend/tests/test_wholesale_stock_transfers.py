@@ -113,7 +113,9 @@ def test_transfer_moves_stock_out_of_the_pool_and_into_the_warehouse(
     from app.wholesale.models.master_data import WholesalePlace
 
     place = db_session.query(WholesalePlace).filter(WholesalePlace.name == "Warehouse A").one()
-    assert place.is_warehouse is True
+    # Placing goods into a place uses it as a temporary warehouse for this transfer without
+    # permanently marking the place itself as a global warehouse.
+    assert place.is_warehouse is False
 
     product = _pool(authed_client, voucher)["Gate"]["A1001"]
     assert product["moved_pairs"] == {"black": 24, "white": 6}
@@ -132,7 +134,7 @@ def test_transfer_moves_stock_out_of_the_pool_and_into_the_warehouse(
     assert [t["to_location"] for t in listed] == ["Warehouse A"]
 
 
-def test_transfer_promotes_an_existing_place_to_warehouse(
+def test_transfer_uses_existing_place_temporarily_without_permanent_warehouse_flag(
     authed_client: TestClient, db_session: Session
 ) -> None:
     from app.wholesale.models.master_data import WholesalePlace
@@ -146,7 +148,7 @@ def test_transfer_promotes_an_existing_place_to_warehouse(
 
     assert moved.status_code == 201
     db_session.refresh(place)
-    assert place.is_warehouse is True
+    assert place.is_warehouse is False
 
 
 def test_transfer_cannot_take_more_than_is_left_at_the_gate(authed_client: TestClient, db_session: Session) -> None:
@@ -185,20 +187,19 @@ def test_moving_to_the_same_gate_records_and_counts_the_transfer(
     assert transfer["lines"][0]["counted_color_breakdown"] == "black4s,white1s"
     assert transfer["lines"][0]["counted_quantity_pairs"] == 30
 
-    # The destination was made a warehouse, but the move remains visible instead of silently
-    # treating the receiving as warehouse stock.
+    # Only the moved portion (30 pairs) is in warehouse stock; the remaining 30 pairs at Gate stay in the gate pool.
     listed = authed_client.get(f"/api/wholesale/stock-transfers?voucher_id={voucher.id}").json()
     assert [(row["from_location"], row["to_location"]) for row in listed] == [("Gate", "Gate")]
     pool = authed_client.get(f"/api/wholesale/stock-transfers/pool?voucher_id={voucher.id}").json()
-    assert pool["gates"] == []
-    assert pool["warehouse_gates"] == ["Gate"]
+    assert len(pool["gates"]) == 1
+    assert pool["gates"][0]["location"] == "Gate"
+    assert pool["gates"][0]["products"][0]["left_pairs"] == {"black": 12, "white": 18}
 
-    # The same-place transfer is counted in full, so it nets to zero at Gate and the original
-    # receiving is now usable warehouse stock rather than stock in transit or double-counted.
     records = authed_client.get("/api/wholesale/inventory/stock?page_size=2000").json()
     record = next(row for row in records if row["stock_code"] == "A1001")
-    assert record["warehouse_pairs"] == 60
-    assert record["available_pairs"] == 60
+    assert record["warehouse_pairs"] == 30
+    assert record["at_gate_pairs"] == 30
+    assert record["available_pairs"] == 30
     assert record["moving_pairs"] == 0
     rows = authed_client.get("/api/wholesale/inventory?page_size=2000").json()
     kinds = {(row["movement_type"], row["location"]) for row in rows if row["reference"] == "VCH-1"}
@@ -262,22 +263,36 @@ def test_goods_at_a_gate_that_is_not_a_warehouse_cannot_be_allocated_or_delivere
     assert authed_client.delete(f"/api/wholesale/stock-transfers/{transfer['transfer_id']}").status_code == 409
 
 
-def test_goods_counted_at_a_warehouse_are_in_stock_without_a_move(
+def test_same_place_can_hold_temporary_warehouse_stock_and_unmoved_gate_stock_simultaneously(
     authed_client: TestClient, db_session: Session
 ) -> None:
     voucher = _setup(db_session)
-    from app.wholesale.models.master_data import WholesalePlace
-
-    db_session.add(WholesalePlace(name="Gate", active=True, is_warehouse=True))
-    db_session.commit()
+    # Put half of Gate's goods into Gate itself as a temporary warehouse
+    moved = authed_client.post(
+        "/api/wholesale/stock-transfers",
+        json={
+            "voucher_id": voucher.id,
+            "from_location": "Gate",
+            "to_location": "Gate",
+            "moved_on": "2026-09-14",
+            "note": "",
+            "auto_confirm": True,
+            "lines": [{"stock_code": "A1001", "color_breakdown": "black4s", "unit": "set"}],
+        },
+    )
+    assert moved.status_code == 201
     order = _order(authed_client)
     assert _allocate(authed_client, order).status_code == 200
     assert _deliver(authed_client, order, "Gate").status_code == 201
-    # Nothing is waiting to be moved from a warehouse, and it cannot be moved from as a gate.
+
+    # Remaining goods at Gate still wait to be placed, even though Gate already holds warehouse stock!
     pool = authed_client.get(f"/api/wholesale/stock-transfers/pool?voucher_id={voucher.id}").json()
-    assert pool["gates"] == []
-    assert pool["warehouse_gates"] == ["Gate"]
-    assert _move(authed_client, voucher, "black1s").status_code == 422
+    assert pool["gates"][0]["products"][0]["left_pairs"] == {"black": 12, "white": 24}
+
+    # Recent place roles reflect "Gate" as both a gate and a temporary warehouse destination.
+    recent = authed_client.get("/api/wholesale/places/recent").json()
+    assert "Gate" in recent["gates"]
+    assert "Gate" in recent["warehouses"]
 
 
 def test_stock_records_split_the_stock_between_gate_and_warehouse(
@@ -397,13 +412,15 @@ def test_a_voucher_says_how_much_is_still_waiting_to_move(authed_client: TestCli
     assert _voucher_row(authed_client, voucher)["to_move_pairs"] == 0
 
 
-def test_goods_counted_at_a_warehouse_gate_never_wait_to_move(authed_client: TestClient, db_session: Session) -> None:
+def test_goods_counted_at_a_place_always_wait_to_be_placed_unless_transferred(
+    authed_client: TestClient, db_session: Session
+) -> None:
     voucher = _setup(db_session)
     from app.wholesale.models.master_data import WholesalePlace
 
     db_session.add(WholesalePlace(name="Gate", active=True, is_warehouse=True))
     db_session.commit()
-    assert _voucher_row(authed_client, voucher)["to_move_pairs"] == 0
+    assert _voucher_row(authed_client, voucher)["to_move_pairs"] == 60
 
 
 def test_a_move_the_destination_has_not_counted_is_still_pending(authed_client: TestClient, db_session: Session) -> None:
@@ -413,7 +430,7 @@ def test_a_move_the_destination_has_not_counted_is_still_pending(authed_client: 
     assert (row["to_move_pairs"], row["to_count_pairs"]) == (0, 60)
 
 
-def test_goods_counted_at_a_gate_say_whether_that_gate_is_a_warehouse(
+def test_goods_counted_at_a_gate_remain_not_at_warehouse_regardless_of_place_flag(
     authed_client: TestClient, db_session: Session
 ) -> None:
     _setup(db_session)
@@ -427,7 +444,7 @@ def test_goods_counted_at_a_gate_say_whether_that_gate_is_a_warehouse(
 
     db_session.add(WholesalePlace(name="Gate", active=True, is_warehouse=True))
     db_session.commit()
-    assert all(r["at_warehouse"] is True for r in counted_in())
+    assert all(r["at_warehouse"] is False for r in counted_in())
 
 
 def test_stock_records_keep_gate_goods_out_of_warehouse_stock(authed_client: TestClient, db_session: Session) -> None:
@@ -450,16 +467,223 @@ def test_stock_records_keep_gate_goods_out_of_warehouse_stock(authed_client: Tes
     assert after["available_pairs"] == 30
 
 
-def test_pool_keeps_warehouse_gates_ready_to_move(authed_client: TestClient, db_session: Session) -> None:
+def test_pool_keeps_gate_items_waiting_until_explicit_warehouse_transfer(
+    authed_client: TestClient, db_session: Session
+) -> None:
     voucher = _setup(db_session)
     from app.wholesale.models.master_data import WholesalePlace
 
     db_session.add(WholesalePlace(name="Gate", active=True, is_warehouse=True))
     db_session.commit()
     pool = authed_client.get(f"/api/wholesale/stock-transfers/pool?voucher_id={voucher.id}").json()
+    assert pool["warehouse_gates"] == []
+    assert pool["warehouse_counted"] == []
     (entry,) = pool["gates"]
     assert entry["location"] == "Gate"
     (product,) = entry["products"]
     assert product["stock_code"] == "A1001"
-    assert product["counted_pairs"] == {"black": 36, "white": 24}
     assert product["left_pairs"] == {"black": 36, "white": 24}
+
+
+def test_auto_confirm_transfer_places_stock_into_warehouse_immediately(
+    authed_client: TestClient, db_session: Session
+) -> None:
+    voucher = _setup(db_session)
+    res = authed_client.post(
+        "/api/wholesale/stock-transfers",
+        json={
+            "voucher_id": voucher.id,
+            "from_location": "Gate",
+            "to_location": "Yangon WH",
+            "moved_on": "2026-09-13",
+            "note": "",
+            "auto_confirm": True,
+            "lines": [{"stock_code": "A1001", "color_breakdown": "black6s,white4s", "unit": "set"}],
+        },
+    )
+    assert res.status_code == 201
+    body = res.json()
+    assert body["counted_on"] == "2026-09-13"
+    assert body["lines"][0]["counted_quantity_pairs"] == 60
+
+    row = _voucher_row(authed_client, voucher)
+    assert (row["to_move_pairs"], row["to_count_pairs"]) == (0, 0)
+
+    records = authed_client.get("/api/wholesale/inventory/stock?page_size=2000").json()
+    stock = next(r for r in records if r["stock_code"] == "A1001")
+    assert (stock["warehouse_pairs"], stock["at_gate_pairs"]) == (60, 0)
+    assert stock["available_pairs"] == 60
+
+
+def test_receiving_edit_requires_undoing_warehouse_move_before_replacing_stock(
+    authed_client: TestClient, db_session: Session
+) -> None:
+    voucher = _setup(db_session)
+    # 1. Initial put-in-warehouse: A1001 black6s,white4s (60 pairs) -> Yangon WH
+    initial = authed_client.put(
+        "/api/wholesale/stock-transfers/sync",
+        json={
+            "voucher_id": voucher.id,
+            "from_location": "Gate",
+            "to_location": "Yangon WH",
+            "moved_on": "2026-09-13",
+            "note": "",
+        },
+    )
+    assert initial.status_code == 200
+    assert initial.json()["lines"][0]["quantity_pairs"] == 60
+
+    # 2. Edit receiving: change product A1001 -> B2002, quantity 60 -> 24 pairs, color -> blue4s
+    from app.wholesale.models.entities import Receiving
+
+    receiving = db_session.query(Receiving).filter(Receiving.voucher_no == voucher.voucher_no).one()
+    edit_path = f"/api/wholesale/receivings/{receiving.id}/packages/batch"
+    edit = {
+            "packages": [
+                {
+                    "package_id": receiving.packages[0].id,
+                    "opened": True,
+                    "received_on": "2026-09-12",
+                    "items": [
+                        {
+                            "stock_code": "B2002",
+                            "description": "Slipper",
+                            "product_group": "lady",
+                            "color_breakdown": "blue4s",
+                            "quantity": 4,
+                            "unit": "set",
+                        }
+                    ],
+                },
+                *[
+                    {
+                        "package_id": pkg.id,
+                        "opened": False,
+                        "items": [],
+                    }
+                    for pkg in receiving.packages[1:]
+                ],
+            ]
+    }
+    blocked = authed_client.put(edit_path, json=edit)
+    assert blocked.status_code == 409, blocked.text
+    pool = authed_client.get(f"/api/wholesale/stock-transfers/pool?voucher_id={voucher.id}").json()
+    assert pool["gates"][0]["counted_pairs"] == pool["gates"][0]["moved_pairs"] == 60
+
+    transfer_id = initial.json()["transfer_id"]
+    removed = authed_client.delete(f"/api/wholesale/stock-transfers/{transfer_id}")
+    assert removed.status_code == 204, removed.text
+    edited = authed_client.put(edit_path, json=edit)
+    assert edited.status_code == 200, edited.text
+
+    # 3. Re-put in warehouse via sync: A1001 is removed from Yangon WH and replaced by B2002 blue4s
+    synced = authed_client.put(
+        "/api/wholesale/stock-transfers/sync",
+        json={
+            "voucher_id": voucher.id,
+            "from_location": "Gate",
+            "to_location": "Yangon WH",
+            "moved_on": "2026-09-14",
+            "note": "",
+        },
+    )
+    assert synced.status_code == 200
+    synced_body = synced.json()
+    assert len(synced_body["lines"]) == 1
+    assert synced_body["lines"][0]["stock_code"] == "B2002"
+    assert synced_body["lines"][0]["counted_quantity_pairs"] == 24
+
+    pool_after = authed_client.get(f"/api/wholesale/stock-transfers/pool?voucher_id={voucher.id}").json()
+    assert pool_after["gates"][0]["out_of_sync"] is False
+    assert pool_after["gates"][0]["counted_pairs"] == 24
+    assert pool_after["gates"][0]["moved_pairs"] == 24
+
+    records = authed_client.get("/api/wholesale/inventory/stock?page_size=2000").json()
+    by_code = {r["stock_code"]: r for r in records}
+    assert by_code.get("A1001", {}).get("warehouse_pairs", 0) == 0
+    assert by_code["B2002"]["warehouse_pairs"] == 24
+    assert by_code["B2002"]["available_pairs"] == 24
+
+
+def test_gate_pool_and_allocation_list_split_customer_and_company_stock(
+    authed_client: TestClient, db_session: Session
+) -> None:
+    branch = Branch(id="branch-pool", name="Pool Branch", phone_number="000", address="Yangon")
+    db_session.add(branch)
+    db_session.flush()
+    user = User(
+        id="test-user-id",
+        name="Staff",
+        email="pool@test.local",
+        role=UserRole.WHOLESALE,
+        branch_id=branch.id,
+    )
+    db_session.add(user)
+    db_session.commit()
+
+    v_res = authed_client.post(
+        "/api/wholesale/supplier-vouchers",
+        json={
+            "supplier_name": "Factory A",
+            "voucher_date": "2026-12-01",
+            "receiving_gate": "Gate A",
+            "lines": [
+                {
+                    "stock_code": "A1001",
+                    "description": "Sandal",
+                    "product_group": "man",
+                    "color_breakdown": "black2s",
+                    "unit": "set",
+                    "buying_price": 1000,
+                    "customer_name": "Ma Aye",
+                },
+                {
+                    "stock_code": "A1001",
+                    "description": "Sandal",
+                    "product_group": "man",
+                    "color_breakdown": "pink1s",
+                    "unit": "set",
+                    "buying_price": 1000,
+                    "customer_name": "",
+                },
+            ],
+        },
+    )
+    assert v_res.status_code == 201, v_res.text
+
+    rec = authed_client.post(
+        "/api/wholesale/receivings",
+        json={"gate": "Gate A", "received_on": "2026-12-01", "total_packages": 1, "total_quantity_pairs": 0, "total_unit": "set"},
+    ).json()
+    opened = authed_client.patch(
+        f"/api/wholesale/receivings/{rec['receiving_id']}/packages/{rec['packages'][0]['package_id']}",
+        json={
+            "opened": True,
+            "received_on": "2026-12-01",
+            "items": [
+                {
+                    "stock_code": "A1001",
+                    "description": "Sandal",
+                    "product_group": "man",
+                    "color_breakdown": "black2s,pink2s",
+                    "quantity": 4,
+                    "unit": "set",
+                }
+            ],
+        },
+    )
+    assert opened.status_code == 200, opened.text
+
+    plist = authed_client.get("/api/wholesale/receivings/product-list?gate=Gate+A").json()
+    assert len(plist) == 1
+    allocs = plist[0]["sources"][0]["allocations"]
+    assert {a["customer_name"] for a in allocs} == {"Ma Aye", ""}
+
+    pool = authed_client.get("/api/wholesale/stock-transfers/gate-pool?gate=Gate+A").json()
+    assert len(pool["products"]) == 1
+    prod = pool["products"][0]
+    assert prod["customer_breakdown"] == [
+        {"customer_name": "Ma Aye", "pairs": 12, "colors": {"black": 12}}
+    ]
+    assert prod["company_pairs"] == 12
+    assert prod["company_colors"] == {"pink": 12}

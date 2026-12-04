@@ -15,7 +15,6 @@
 // weak-connection fallback while the server-computed Stock Records response loads.
 
 import { parseColorQty } from "../shared/shared";
-import {} from "../receiving/receivings";
 import {
   PAIRS_PER,
   toPairs,
@@ -85,9 +84,12 @@ export interface StockLine {
 interface StockRecordLocation {
   location: string;
   on_hand_pairs: number;
-  /** Whether this place is a warehouse; goods held at a gate that is not one only count there. */
+  warehouse_pairs?: number;
+  at_gate_pairs?: number;
+  /** Whether this location currently holds warehouse stock. */
   is_warehouse?: boolean;
   colors: string;
+  warehouse_colors?: string;
   last_moved_on: string | null;
 }
 
@@ -96,6 +98,7 @@ interface StockRecordLocation {
  * and the offline fallback. */
 export interface StockRecord {
   stock_code: string;
+  active?: boolean;
   description: string;
   product_group: ProductGroup;
   on_hand_pairs: number;
@@ -129,6 +132,7 @@ export interface StockRecord {
   status: string;
   last_activity_on: string | null;
   has_receiving_history: boolean;
+  recognized_stock_codes?: string[];
 }
 
 function colorKey(color: string): string {

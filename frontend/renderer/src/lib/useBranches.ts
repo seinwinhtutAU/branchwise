@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { Session } from "@renderer/lib/auth";
 import { apiBaseUrl } from "@renderer/lib/auth";
 import { readLastKnown, writeLastKnown } from "@renderer/lib/lastKnown";
@@ -26,14 +26,18 @@ function useRememberedBranches<T>(
   const [value, setValue] = useState<T>(
     () => readLastKnown<T>(storageKey) ?? empty,
   );
+  const sessionRef = useRef(session);
+  sessionRef.current = session;
+  const userId = session?.user.id ?? null;
 
   useEffect(() => {
-    if (!session || !url) {
+    const active = sessionRef.current;
+    if (!active || !url) {
       setValue(empty);
       return;
     }
     let cancelled = false;
-    fetch(url, { headers: { Authorization: `Bearer ${session.access_token}` } })
+    fetch(url, { headers: { Authorization: `Bearer ${active.access_token}` } })
       .then((r) => (r.ok ? (r.json() as Promise<BranchOption[]>) : null))
       .then((branches) => {
         if (cancelled || branches === null) return;
@@ -48,7 +52,7 @@ function useRememberedBranches<T>(
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [url, session?.access_token]);
+  }, [url, userId, Boolean(session)]);
 
   return value;
 }

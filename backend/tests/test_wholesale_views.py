@@ -160,7 +160,7 @@ def test_w_orders_equals_the_orders_screen(authed_client: TestClient, db_session
     assert (first["order_date"], first["order_month"]) == (ORDER_DATE, "2026-09")
 
 
-def test_order_lines_price_a_set_and_a_dozen_line_correctly(authed_client: TestClient, db_session: Session):
+def test_order_lines_price_each_pair_regardless_of_quantity_unit(authed_client: TestClient, db_session: Session):
     _world(authed_client, db_session)
 
     rows = {
@@ -169,14 +169,14 @@ def test_order_lines_price_a_set_and_a_dozen_line_correctly(authed_client: TestC
     }
 
     sandal, slipper = rows["A1001"], rows["A1002"]
-    assert (sandal["unit"], _num(sandal["price_per_set"]), _num(sandal["amount"])) == ("set", 18000, 36000)
-    # 1 dozen = 2 sets at 30,000 a dozen: 15,000 a set, 30,000 for the line.
+    assert (sandal["unit"], _num(sandal["price_per_pair"]), _num(sandal["amount"])) == ("set", 18000, 216000)
+    # 1 dozen = 12 pairs, at 30,000 each: 360,000 for the line.
     assert (slipper["unit"], _num(slipper["ordered_sets"])) == ("dozen", 2.0)
-    assert (_num(slipper["price_per_set"]), _num(slipper["amount"])) == (15000, 30000)
+    assert (_num(slipper["price_per_pair"]), _num(slipper["amount"])) == (30000, 360000)
     assert _num(sandal["delivered_sets"]) == 1.0 and _num(sandal["left_to_deliver_sets"]) == 1.0
     assert sandal["product_group"] == "man" and sandal["supplier"] == "Goody Factory"
     # The order total on the screen is the sum of its lines.
-    assert _num(_table(_run(db_session, "SELECT SUM(amount) AS t FROM w_order_lines WHERE customer = 'Daw May'"))[0]["t"]) == 66000
+    assert _num(_table(_run(db_session, "SELECT SUM(amount) AS t FROM w_order_lines WHERE customer = 'Daw May'"))[0]["t"]) == 576000
 
 
 def test_w_vouchers_and_their_lines_equal_the_vouchers_screen(authed_client: TestClient, db_session: Session):
@@ -193,9 +193,9 @@ def test_w_vouchers_and_their_lines_equal_the_vouchers_screen(authed_client: Tes
     assert (_num(voucher["total_amount"]), _num(voucher["paid_amount"]), _num(voucher["left_to_pay"])) == (
         screen["total_amount"], screen["paid_amount"], screen["balance_due"],
     )
-    assert _num(lines["A1001"]["buying_price_per_set"]) == 12000
-    assert _num(lines["A1001"]["amount"]) == 24000
-    assert (_num(lines["A1002"]["buying_price_per_set"]), _num(lines["A1002"]["amount"])) == (10500, 21000)
+    assert _num(lines["A1001"]["buying_price_per_pair"]) == 12000
+    assert _num(lines["A1001"]["amount"]) == 144000
+    assert (_num(lines["A1002"]["buying_price_per_pair"]), _num(lines["A1002"]["amount"])) == (21000, 252000)
     assert _num(lines["A1002"]["received_sets"]) == 2.0
 
 

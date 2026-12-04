@@ -699,3 +699,147 @@ def test_delivery_batch_can_take_one_product_from_two_locations(
     ])
     assert both.status_code == 201, both.text
     assert {m["location"] for m in both.json()} == {"Gate", "Annex"}
+
+
+def test_stock_records_hides_settled_deactivated_products(
+    authed_client: TestClient, db_session: Session
+) -> None:
+    from app.wholesale.models.master_data import WholesaleProduct
+
+    branch = _branch(db_session)
+    _user(db_session, branch.id)
+
+    # 1. Product with 0 stock that is deactivated
+    prod = WholesaleProduct(stock_code="SETTLED-01", description="Finished Shoe", active=False)
+    db_session.add(prod)
+    db_session.commit()
+
+    # Default: settled deactivated product is not returned
+    res = authed_client.get("/api/wholesale/inventory/stock")
+    assert res.status_code == 200
+    codes = [row["stock_code"] for row in res.json()]
+    assert "SETTLED-01" not in codes
+
+    # With include_inactive=True: settled deactivated product is returned
+    res_inactive = authed_client.get("/api/wholesale/inventory/stock?include_inactive=true")
+    assert res_inactive.status_code == 200
+    # Note: If it had no transactions, stock_records builds from movements/vouchers.
+    # Now let's test a product that had transactions, reached Finished, and was deactivated:
+    p_active = WholesaleProduct(stock_code="ARCHIVED-01", description="Old Shoe", active=False)
+    db_session.add(p_active)
+    # Give it a finished order (ordered 1 pair, delivered 1 pair)
+    order = CustomerOrder(
+        branch_id=branch.id, order_no="ORD-ARCH-1", customer_name="Cust", order_date=date(2026, 1, 1),
+        cancelled=False, lines=[CustomerOrderLine(
+            stock_code="ARCHIVED-01", description="Old Shoe", product_group=ProductGroup.MAN,
+            color_breakdown="black1p", unit=WholesaleUnit.PAIR, quantity_pairs=1, selling_price=1000,
+        )]
+    )
+    db_session.add(order)
+    db_session.flush()
+    db_session.add(WholesaleStockMovement(
+        branch_id=branch.id, order_id=order.id, stock_code="ARCHIVED-01", description="Old Shoe",
+        product_group=ProductGroup.MAN, color_breakdown="black1p",
+        unit_conversions={"pair": 1, "set": 6, "dozen": 12},
+        quantity_pairs=1, delivered_on=date(2026, 1, 2), location="Gate",
+        recorded_by_user_id="test-user-id",
+    ))
+    db_session.commit()
+
+    res_default = authed_client.get("/api/wholesale/inventory/stock")
+    assert res_default.status_code == 200, res_default.json()
+    assert "ARCHIVED-01" not in [r["stock_code"] for r in res_default.json()]
+
+    res_all = authed_client.get("/api/wholesale/inventory/stock?include_inactive=true")
+    assert "ARCHIVED-01" in [r["stock_code"] for r in res_all.json()]
+
+
+def test_stock_records_multiline_voucher_sequential_received_and_unarrived_allocation(
+    authed_client: TestClient, db_session: Session
+) -> None:
+    from app.wholesale.models.entities import (
+        Receiving,
+        ReceivingItem,
+        ReceivingPackage,
+        Shipment,
+        SupplierVoucher,
+        SupplierVoucherLine,
+    )
+    from app.wholesale.models.master_data import WholesalePlace, WholesaleProduct
+
+    branch = _branch(db_session)
+    _user(db_session, branch.id)
+    db_session.add(WholesalePlace(name="Gate", is_receiving_gate=True, is_warehouse=True, is_route_place=False))
+    db_session.add(WholesaleProduct(stock_code="MULTI-01", description="Multi Shoe", active=True))
+
+    # Voucher 1: 12 pairs in stock at Gate (unassigned), already received
+    v1 = SupplierVoucher(
+        branch_id=branch.id, voucher_no="VCH-M1", voucher_date=date(2026, 10, 1),
+        supplier_name="Sup", lines=[
+            SupplierVoucherLine(
+                stock_code="MULTI-01", description="Multi Shoe", product_group=ProductGroup.MAN,
+                color_breakdown="black2s", unit=WholesaleUnit.SET, quantity_pairs=12, buying_price=1000,
+            ),
+        ],
+    )
+    s1 = Shipment(
+        branch_id=branch.id, shipment_no="SHP-M1", voucher_no="VCH-M1",
+        supplier_name="Sup", carrier_name="Carrier", sent_on=date(2026, 10, 1),
+    )
+    db_session.add_all([v1, s1])
+    db_session.flush()
+    r1 = Receiving(
+        branch_id=branch.id, receiving_no="RCV-M1", shipment_id=s1.id, shipment_no="SHP-M1",
+        voucher_no="VCH-M1", supplier_name="Sup", gate="Gate", received_on=date(2026, 10, 2),
+        packages=[ReceivingPackage(
+            package_no=1, opened=True,
+            items=[ReceivingItem(
+                stock_code="MULTI-01", description="Multi Shoe", product_group=ProductGroup.MAN,
+                color_breakdown="black2s", quantity_pairs=12,
+            )],
+        )],
+    )
+    # Voucher 2: Two 12-pair customer lines (24 pairs ordered), 12 pairs received -> 12 still coming
+    v2 = SupplierVoucher(
+        branch_id=branch.id, voucher_no="VCH-M2", voucher_date=date(2026, 10, 3),
+        supplier_name="Sup", lines=[
+            SupplierVoucherLine(
+                stock_code="MULTI-01", description="Multi Shoe", product_group=ProductGroup.MAN,
+                color_breakdown="black2s", unit=WholesaleUnit.SET, quantity_pairs=12, buying_price=1000,
+                customer_name="Cust A",
+            ),
+            SupplierVoucherLine(
+                stock_code="MULTI-01", description="Multi Shoe", product_group=ProductGroup.MAN,
+                color_breakdown="black2s", unit=WholesaleUnit.SET, quantity_pairs=12, buying_price=1000,
+                customer_name="Cust B",
+            ),
+        ],
+    )
+    s2 = Shipment(
+        branch_id=branch.id, shipment_no="SHP-M2", voucher_no="VCH-M2",
+        supplier_name="Sup", carrier_name="Carrier", sent_on=date(2026, 10, 3),
+    )
+    db_session.add_all([v2, s2])
+    db_session.flush()
+    r2 = Receiving(
+        branch_id=branch.id, receiving_no="RCV-M2", shipment_id=s2.id, shipment_no="SHP-M2",
+        voucher_no="VCH-M2", supplier_name="Sup", gate="Gate", received_on=date(2026, 10, 4),
+        packages=[ReceivingPackage(
+            package_no=1, opened=True,
+            items=[ReceivingItem(
+                stock_code="MULTI-01", description="Multi Shoe", product_group=ProductGroup.MAN,
+                color_breakdown="black2s", quantity_pairs=12,
+            )],
+        )],
+    )
+    db_session.add_all([r1, r2])
+    db_session.commit()
+
+    res = authed_client.get("/api/wholesale/inventory/stock")
+    assert res.status_code == 200
+    row = next(r for r in res.json() if r["stock_code"] == "MULTI-01")
+    assert row["at_supplier_pairs"] + row["in_transit_pairs"] == 12
+    # 24 pairs counted at Gate; sequential consumption didn't zero out the remaining 12 incoming pairs
+    assert row["on_hand_pairs"] == 24
+
+

@@ -7,8 +7,18 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.models.branch import Branch
 from app.models.user import User, UserRole
-from app.wholesale.models.entities import CustomerOrder, WholesaleAuditLog
-from app.wholesale.models.master_data import WholesaleProduct
+from app.wholesale.models.entities import (
+    CustomerOrder,
+    WholesaleAuditLog,
+    Shipment,
+    ShipmentStop,
+    Receiving,
+    ReceivingPackage,
+    ReceivingItem,
+    WholesaleUnit,
+    ProductGroup,
+)
+from app.wholesale.models.master_data import WholesaleProduct, WholesalePlace
 
 
 def _branch(db: Session, name: str = "Wholesale") -> Branch:
@@ -52,7 +62,7 @@ def test_customer_order_persists_updates_and_caps_payments(authed_client: TestCl
     order = created.json()
     assert order["order_no"].startswith("ORD-")
     assert order["total_quantity_pairs"] == 12
-    assert order["total_amount"] == 36000
+    assert order["total_amount"] == 216000
     assert order["order_status"] == "waiting_for_stock"
 
     changed = _payload() | {"customer_address": "Mandalay"}
@@ -67,7 +77,7 @@ def test_customer_order_persists_updates_and_caps_payments(authed_client: TestCl
     assert payment.status_code == 201
     too_much = authed_client.post(
         f"/api/wholesale/orders/{order['order_id']}/payments",
-        json={"paid_on": "2026-09-13", "amount": 16001, "note": "Too much"},
+        json={"paid_on": "2026-09-13", "amount": 196001, "note": "Too much"},
     )
     assert too_much.status_code == 422
 
@@ -75,6 +85,58 @@ def test_customer_order_persists_updates_and_caps_payments(authed_client: TestCl
     assert reread.status_code == 200
     assert reread.json()[0]["payment"]["payments"][0]["amount"] == 20000
     assert reread.json()[0]["paid_amount"] == 20000
+
+
+def test_customer_order_keeps_the_alias_that_was_typed_as_the_display_code(
+    authed_client: TestClient, db_session: Session
+) -> None:
+    branch = _branch(db_session)
+    _user(db_session, UserRole.WHOLESALE, branch.id)
+    product = authed_client.post(
+        "/api/wholesale/products",
+        json={
+            "stock_code": "MAIN-1001",
+            "stock_aliases": ["T1001", "TA1001"],
+            "description": "Sandal",
+            "product_group": "man",
+        },
+    )
+    assert product.status_code == 201
+
+    payload = _payload()
+    payload["lines"][0]["stock_code"] = "T1001"
+    created = authed_client.post("/api/wholesale/orders", json=payload)
+    assert created.status_code == 201
+    line = created.json()["lines"][0]
+    assert line["stock_code"] == "MAIN-1001"
+    assert line["display_stock_code"] == "T1001"
+
+
+def test_products_with_order_history_cannot_be_combined(
+    authed_client: TestClient, db_session: Session
+) -> None:
+    branch = _branch(db_session)
+    _user(db_session, UserRole.WHOLESALE, branch.id)
+    target = authed_client.post(
+        "/api/wholesale/products",
+        json={"stock_code": "A1", "description": "Sandal", "product_group": "man"},
+    )
+    source = authed_client.post(
+        "/api/wholesale/products",
+        json={"stock_code": "A2", "description": "Sandal", "product_group": "man"},
+    )
+    assert target.status_code == source.status_code == 201
+
+    payload = _payload()
+    payload["lines"][0]["stock_code"] = "A2"
+    assert authed_client.post("/api/wholesale/orders", json=payload).status_code == 201
+
+    combined = authed_client.post(
+        f"/api/wholesale/products/{source.json()['product_id']}/merge",
+        json={"target_product_id": target.json()["product_id"]},
+    )
+    assert combined.status_code == 422
+    assert "business history" in combined.json()["detail"]
 
 
 def test_order_quantity_correction_does_not_create_issue(
@@ -91,10 +153,6 @@ def test_order_quantity_correction_does_not_create_issue(
         "/api/wholesale/write-offs", params={"search": order["order_no"]}
     ).json()
     assert len(records) == 0
-    issues = authed_client.get(
-        "/api/wholesale/issues", params={"reference": order["order_no"]}
-    ).json()
-    assert len(issues) == 0
 
 
 def test_customer_payment_can_be_edited_within_the_order_total(authed_client: TestClient, db_session: Session) -> None:
@@ -110,7 +168,7 @@ def test_customer_payment_can_be_edited_within_the_order_total(authed_client: Te
     changed = authed_client.patch(url, json={"paid_on": "2026-09-14", "amount": 30000, "note": "Bigger"})
     assert changed.status_code == 200
     assert changed.json()["amount"] == 30000
-    assert authed_client.patch(url, json={"paid_on": "2026-09-14", "amount": 36001, "note": ""}).status_code == 422
+    assert authed_client.patch(url, json={"paid_on": "2026-09-14", "amount": 216001, "note": ""}).status_code == 422
 
 
 def test_customer_payment_can_be_taken_in_baht(authed_client: TestClient, db_session: Session) -> None:
@@ -153,7 +211,7 @@ def test_customer_order_keeps_its_own_conversion_snapshot(authed_client: TestCli
     line = created.json()["lines"][0]
     assert line["quantity_pairs"] == 10
     assert line["unit_conversions"] == {"pair": 1, "set": 5, "dozen": 10}
-    assert created.json()["total_amount"] == 36_000
+    assert created.json()["total_amount"] == 180_000
 
 
 def test_retail_account_cannot_read_customer_orders(authed_client: TestClient, db_session: Session) -> None:
@@ -264,8 +322,8 @@ def test_order_line_in_foreign_currency_stores_decimal_snapshot_and_computed_kya
     assert line["exchange_rate"] == 120.123456789012
     # 500 x 120.123456789012 = 60061.728394506 -> rounds to the nearest Kyat cent.
     assert line["selling_price"] == 60061.73
-    # "black2s" is 2 sets (12 pairs); selling_price is per set.
-    assert created.json()["total_amount"] == 60061.73 * 2
+    # "black2s" is 2 sets (12 pairs); selling_price is always per pair.
+    assert created.json()["total_amount"] == 60061.73 * 12
 
 
 def test_order_line_foreign_currency_requires_original_amount_and_rate(
@@ -317,6 +375,25 @@ def test_editing_order_does_not_reprice_its_foreign_currency_line_from_a_new_rat
     updated = authed_client.put(f"/api/wholesale/orders/{created.json()['order_id']}", json=payload)
     assert updated.json()["lines"][0]["selling_price"] == 60000
     assert updated.json()["lines"][0]["exchange_rate"] == 120
+
+
+def test_order_line_foreign_currency_accepts_tweaked_selling_price(
+    authed_client: TestClient, db_session: Session
+) -> None:
+    branch = _branch(db_session)
+    _user(db_session, UserRole.WHOLESALE, branch.id)
+
+    payload = _payload()
+    payload["lines"][0] |= {
+        "currency_code": "THB",
+        "selling_price": 60060.00,
+        "original_selling_price": 500,
+        "exchange_rate": 120.12,
+    }
+    created = authed_client.post("/api/wholesale/orders", json=payload)
+    assert created.status_code == 201
+    line = created.json()["lines"][0]
+    assert line["selling_price"] == 60060.00
 
 
 def test_new_stock_code_on_an_order_line_creates_a_master_data_product(
@@ -471,11 +548,11 @@ def test_payment_exactly_matching_the_balance_is_accepted(authed_client: TestCli
     branch = _branch(db_session)
     _user(db_session, UserRole.WHOLESALE, branch.id)
     order = authed_client.post("/api/wholesale/orders", json=_payload()).json()
-    assert order["total_amount"] == 36000
+    assert order["total_amount"] == 216000
 
     exact = authed_client.post(
         f"/api/wholesale/orders/{order['order_id']}/payments",
-        json={"paid_on": "2026-09-13", "amount": 36000, "note": "Paid in full"},
+        json={"paid_on": "2026-09-13", "amount": 216000, "note": "Paid in full"},
     )
     assert exact.status_code == 201
 
@@ -490,6 +567,20 @@ def test_order_line_with_zero_selling_price_is_a_valid_free_line(
     _user(db_session, UserRole.WHOLESALE, branch.id)
     payload = _payload()
     payload["lines"][0]["selling_price"] = 0
+
+    created = authed_client.post("/api/wholesale/orders", json=payload)
+    assert created.status_code == 201
+    assert created.json()["lines"][0]["selling_price"] == 0
+    assert created.json()["total_amount"] == 0
+
+
+def test_order_line_with_omitted_or_none_selling_price_defaults_to_zero(
+    authed_client: TestClient, db_session: Session
+) -> None:
+    branch = _branch(db_session)
+    _user(db_session, UserRole.WHOLESALE, branch.id)
+    payload = _payload()
+    payload["lines"][0]["selling_price"] = None
 
     created = authed_client.post("/api/wholesale/orders", json=payload)
     assert created.status_code == 201
@@ -642,3 +733,435 @@ def test_set_supplier_rejects_unknown_lines_and_blank_names(
         json={"order_line_ids": [line_id], "supplier_name": "   "},
     )
     assert blank.status_code == 422
+
+
+def test_update_order_cannot_reduce_or_remove_delivered_lines(
+    authed_client: TestClient, db_session: Session
+) -> None:
+    from app.wholesale.models.entities import ProductGroup, WholesaleStockMovement
+
+    branch = _branch(db_session)
+    _user(db_session, UserRole.WHOLESALE, branch.id)
+    order = authed_client.post("/api/wholesale/orders", json=_payload()).json()
+    order_id = order["order_id"]
+
+    # Record a delivery of 6 pairs for A1001 directly
+    db_session.add(
+        WholesaleStockMovement(
+            branch_id=branch.id,
+            order_id=order_id,
+            stock_code="A1001",
+            description="Sandal",
+            product_group=ProductGroup.MAN,
+            color_breakdown="black1s",
+            quantity_pairs=6,
+            location="Warehouse",
+            delivered_on=date(2026, 9, 14),
+            recorded_by_user_id="test-user-id",
+        )
+    )
+    db_session.commit()
+
+    # Attempting to update the order with deliveries should be blocked by lifecycle / quantity guard
+    payload_reduced = _payload()
+    payload_reduced["lines"][0]["color_breakdown"] = "black0s"  # 0 pairs
+    res_reduced = authed_client.put(f"/api/wholesale/orders/{order_id}", json=payload_reduced)
+    assert res_reduced.status_code in (409, 422)
+
+    # Removing the line completely should also fail
+    payload_removed = _payload()
+    payload_removed["lines"] = []
+    res_removed = authed_client.put(f"/api/wholesale/orders/{order_id}", json=payload_removed)
+    assert res_removed.status_code in (409, 422)
+
+
+def test_order_line_can_select_multiple_product_groups(
+    authed_client: TestClient, db_session: Session
+) -> None:
+    branch = _branch(db_session)
+    _user(db_session, UserRole.WHOLESALE, branch.id)
+
+    payload = {
+        "customer_name": "Multi Group Customer",
+        "customer_phone": "0912345678",
+        "customer_address": "Downtown",
+        "order_date": "2026-09-15",
+        "lines": [
+            {
+                "stock_code": "MULTI-GRP-01",
+                "description": "Multi Group Shoes",
+                "product_group": "man",
+                "inventory_groups": ["Man", "Lady", "Seasonal"],
+                "color_breakdown": "black2s",
+                "unit": "set",
+                "selling_price": 50000,
+            }
+        ],
+    }
+    res = authed_client.post("/api/wholesale/orders", json=payload)
+    assert res.status_code == 201
+    data = res.json()
+    assert len(data["lines"]) == 1
+    assert data["lines"][0]["inventory_groups"] == ["Man", "Lady", "Seasonal"]
+
+    # Verify product in catalog was created with all selected groups
+    product_res = authed_client.get(f"/api/wholesale/products/{data['lines'][0]['stock_code']}")
+    assert product_res.status_code == 200
+    assert "Lady" in product_res.json()["product_groups"]
+    assert "Seasonal" in product_res.json()["product_groups"]
+
+
+def test_partly_delivered_order_can_be_edited_within_delivered_limits(
+    authed_client: TestClient, db_session: Session, all_places_are_warehouses
+) -> None:
+    branch = _branch(db_session)
+    _user(db_session, UserRole.WHOLESALE, branch.id)
+
+    # Stock incoming
+    db_session.add(WholesalePlace(name="Gate", active=True, is_warehouse=True))
+    shipment = Shipment(
+        branch_id=branch.id,
+        shipment_no="SHP-260913-0001",
+        voucher_no="VCH-1",
+        supplier_name="Factory",
+        carrier_name="Cargo",
+        sent_on=date(2026, 9, 13),
+        total_packages=1,
+        total_quantity_pairs=20,
+        total_unit=WholesaleUnit.PAIR,
+        packages_sent_by_cargo=1,
+        stops=[ShipmentStop(leg_order=1, stop_name="Gate", carrier_name="", packages_received=1, is_gate=True)],
+    )
+    db_session.add(shipment)
+    db_session.flush()
+    db_session.add(Receiving(
+        branch_id=branch.id, receiving_no="RCV-260913-0001", shipment_id=shipment.id, stop_id=shipment.stops[-1].id,
+        shipment_no=shipment.shipment_no, voucher_no=shipment.voucher_no, supplier_name="Factory",
+        gate="Gate", received_on=date(2026, 9, 13), total_packages=1, total_quantity_pairs=20,
+        total_unit=WholesaleUnit.PAIR,
+        packages=[ReceivingPackage(package_no=1, opened=True, received_on=date(2026, 9, 13), items=[
+            ReceivingItem(stock_code="DELIV-EDIT-1", description="Sandal", product_group=ProductGroup.MAN, color_breakdown="black20p", colors=[{"color": "black", "qty": 20, "unit": "pair"}], unit=WholesaleUnit.PAIR, quantity_pairs=20),
+        ])],
+    ))
+    db_session.commit()
+
+    # Create order for 10 pairs
+    order_payload = {
+        "customer_name": "Delivery Customer",
+        "customer_phone": "091111",
+        "customer_address": "Original Address",
+        "order_date": "2026-09-15",
+        "lines": [
+            {
+                "stock_code": "DELIV-EDIT-1",
+                "description": "Sandal",
+                "product_group": "man",
+                "color_breakdown": "black10p",
+                "unit": "pair",
+                "selling_price": 10000,
+            }
+        ],
+    }
+    order = authed_client.post("/api/wholesale/orders", json=order_payload).json()
+
+    # Allocate and deliver 4 pairs
+    line_id = order["lines"][0]["order_line_id"]
+    alloc_res = authed_client.put(
+        f"/api/wholesale/orders/lines/{line_id}/allocation",
+        json={"color_breakdown": "black4p"},
+    )
+    assert alloc_res.status_code == 200, alloc_res.text
+    delivery_res = authed_client.post("/api/wholesale/inventory/deliveries", json={
+        "order_id": order["order_id"],
+        "stock_code": "DELIV-EDIT-1",
+        "location": "Gate",
+        "color_breakdown": "black4p",
+        "unit": "pair",
+        "delivered_on": "2026-09-15",
+        "note": "Initial delivery",
+    })
+    assert delivery_res.status_code == 201
+
+    order_status = authed_client.get(f"/api/wholesale/orders/{order['order_id']}").json()
+    assert order_status["order_status"] == "partly_delivered"
+    assert order_status["delivered_quantity_pairs"] == 4
+
+    # Editing non-delivered parts (address, increasing ordered quantity) is allowed
+    update_payload = dict(order_payload)
+    update_payload["customer_address"] = "Updated New Address"
+    update_payload["lines"] = [
+        {
+            "stock_code": "DELIV-EDIT-1",
+            "description": "Sandal",
+            "product_group": "man",
+            "color_breakdown": "black12p",
+            "unit": "pair",
+            "selling_price": 10000,
+        }
+    ]
+    edit_res = authed_client.put(f"/api/wholesale/orders/{order['order_id']}", json=update_payload)
+    assert edit_res.status_code == 200
+    assert edit_res.json()["customer_address"] == "Updated New Address"
+    assert edit_res.json()["lines"][0]["quantity_pairs"] == 12
+
+    # Attempting to reduce below already delivered 4 pairs must be rejected
+    too_small_payload = dict(update_payload)
+    too_small_payload["lines"] = [
+        {
+            "stock_code": "DELIV-EDIT-1",
+            "description": "Sandal",
+            "product_group": "man",
+            "color_breakdown": "black3p",
+            "unit": "pair",
+            "selling_price": 10000,
+        }
+    ]
+    too_small_res = authed_client.put(f"/api/wholesale/orders/{order['order_id']}", json=too_small_payload)
+    assert too_small_res.status_code == 422
+    assert "below already delivered quantity" in too_small_res.text
+
+
+def test_order_edit_respects_stock_aliases(
+    authed_client: TestClient, db_session: Session
+) -> None:
+    branch = _branch(db_session)
+    _user(db_session, UserRole.WHOLESALE, branch.id)
+
+    # Create catalog product with alias
+    p_res = authed_client.post("/api/wholesale/products", json={
+        "stock_code": "CANONICAL-01",
+        "description": "Canonical Shoe",
+        "product_group": "man",
+        "unit": "pair",
+        "stock_aliases": ["ALIAS-01"],
+    })
+    assert p_res.status_code == 201
+
+    # Create order with canonical code
+    order_res = authed_client.post("/api/wholesale/orders", json={
+        "customer_name": "Alias Test Customer",
+        "customer_phone": "09112233",
+        "customer_address": "Mandalay",
+        "order_date": "2026-09-15",
+        "lines": [
+            {
+                "stock_code": "CANONICAL-01",
+                "description": "Canonical Shoe",
+                "product_group": "man",
+                "color_breakdown": "black10p",
+                "unit": "pair",
+                "selling_price": 20000,
+            }
+        ],
+    })
+    assert order_res.status_code == 201
+    order_id = order_res.json()["order_id"]
+
+    # Update order line to use the alias code instead of canonical code
+    update_res = authed_client.put(f"/api/wholesale/orders/{order_id}", json={
+        "customer_name": "Alias Test Customer",
+        "customer_phone": "09112233",
+        "customer_address": "Mandalay Updated",
+        "order_date": "2026-09-15",
+        "lines": [
+            {
+                "stock_code": "ALIAS-01",
+                "description": "Canonical Shoe via Alias",
+                "product_group": "man",
+                "color_breakdown": "black15p",
+                "unit": "pair",
+                "selling_price": 20000,
+            }
+        ],
+    })
+    assert update_res.status_code == 200
+    assert update_res.json()["lines"][0]["quantity_pairs"] == 15
+
+
+def test_create_order_rejects_deactivated_customer_and_product(
+    authed_client: TestClient, db_session: Session
+) -> None:
+    from app.wholesale.models.master_data import WholesaleCustomer, WholesaleProduct
+
+    branch = _branch(db_session)
+    _user(db_session, UserRole.WHOLESALE, branch.id)
+
+    # Create deactivated customer and product
+    cust = WholesaleCustomer(name="Deactivated Customer", active=False)
+    prod = WholesaleProduct(stock_code="INACTIVE-01", description="Inactive Shoe", active=False)
+    db_session.add_all([cust, prod])
+    db_session.commit()
+
+    # Attempt to create order with deactivated customer
+    res1 = authed_client.post("/api/wholesale/orders", json={
+        "order_date": "2026-10-10",
+        "customer_name": "Deactivated Customer",
+        "customer_phone": "123",
+        "customer_address": "Addr",
+        "lines": [{
+            "stock_code": "ACTIVE-01",
+            "description": "Active Shoe",
+            "product_group": "man",
+            "color_breakdown": "black10p",
+            "unit": "pair",
+            "selling_price": 10000,
+        }],
+    })
+    assert res1.status_code == 422
+    assert "is deactivated and cannot place orders" in res1.json()["detail"]
+
+    # Attempt to create order with deactivated product
+    res2 = authed_client.post("/api/wholesale/orders", json={
+        "order_date": "2026-10-10",
+        "customer_name": "Active Customer",
+        "customer_phone": "123",
+        "customer_address": "Addr",
+        "lines": [{
+            "stock_code": "INACTIVE-01",
+            "description": "Inactive Shoe",
+            "product_group": "man",
+            "color_breakdown": "black10p",
+            "unit": "pair",
+            "selling_price": 10000,
+        }],
+    })
+    assert res2.status_code == 422
+    assert "is deactivated and cannot be added to an order" in res2.json()["detail"]
+
+
+def test_order_delete_impact_and_cascade_delete(
+    authed_client: TestClient, db_session: Session
+) -> None:
+    """Cascade deletion of customer order purges payments, movements and releases allocation atomically."""
+    from app.wholesale.models.entities import CustomerOrder, WholesaleStockMovement, ProductGroup
+
+    branch = _branch(db_session)
+    _user(db_session, UserRole.WHOLESALE, branch.id)
+
+    # 1. Create an order
+    order_res = authed_client.post("/api/wholesale/orders", json={
+        "order_date": "2026-10-01",
+        "customer_name": "Impact Customer",
+        "customer_phone": "123",
+        "customer_address": "Addr",
+        "lines": [{
+            "stock_code": "ORD-IMP-01",
+            "description": "Order Impact Shoe",
+            "product_group": "man",
+            "color_breakdown": "black20p",
+            "unit": "pair",
+            "selling_price": 25000,
+        }],
+    })
+    assert order_res.status_code == 201
+    order_data = order_res.json()
+    order_id = order_data["order_id"]
+
+    # 2. Add customer payment
+    pay_res = authed_client.post(f"/api/wholesale/orders/{order_id}/payments", json={
+        "paid_on": "2026-10-02",
+        "amount": 100000,
+        "note": "Deposit",
+    })
+    assert pay_res.status_code == 201
+
+    # 3. Add delivery movement
+    movement = WholesaleStockMovement(
+        branch_id=branch.id,
+        order_id=order_id,
+        stock_code="ORD-IMP-01",
+        description="Order Impact Shoe",
+        product_group=ProductGroup.MAN,
+        color_breakdown="black10p",
+        quantity_pairs=10,
+        location="Warehouse",
+        delivered_on=date(2026, 10, 3),
+        recorded_by_user_id="test-user-id",
+    )
+    db_session.add(movement)
+    db_session.commit()
+
+    # 4. Check delete impact
+    impact_res = authed_client.get(f"/api/wholesale/orders/{order_id}/delete-impact")
+    assert impact_res.status_code == 200
+    impact = impact_res.json()
+    assert impact["can_delete"] is True
+    assert len(impact["payments"]) == 1
+    assert impact["delivered_movements_count"] == 1
+    assert impact["delivered_pairs"] == 10
+
+    # 5. Non-cascade delete should fail with 409 Conflict (has payments and movements)
+    del_fail = authed_client.delete(f"/api/wholesale/orders/{order_id}")
+    assert del_fail.status_code == 409
+
+    # 6. Cascade delete should succeed with 204
+    del_ok = authed_client.delete(f"/api/wholesale/orders/{order_id}?cascade=true")
+    assert del_ok.status_code == 204
+
+    # 7. Verify order and movements are purged
+    assert db_session.query(CustomerOrder).filter(CustomerOrder.id == order_id).first() is None
+    assert db_session.query(WholesaleStockMovement).filter(WholesaleStockMovement.order_id == order_id).first() is None
+
+
+def test_order_add_payment_sets_customer_direction_and_patch_updates_paid_pairs(
+    authed_client: TestClient, db_session: Session
+) -> None:
+    from app.wholesale.models.entities import WholesalePayment, WholesaleStockMovement
+
+    branch = Branch(id="branch-pay-1", name="Wholesale", phone_number="09123", address="Addr")
+    db_session.add(branch)
+    db_session.commit()
+    _user(db_session, UserRole.WHOLESALE, branch.id)
+
+    order_res = authed_client.post("/api/wholesale/orders", json={
+        "order_date": "2026-10-01",
+        "customer_name": "Pay Customer",
+        "customer_phone": "123",
+        "customer_address": "Addr",
+        "lines": [{
+            "stock_code": "ORD-PAY-01",
+            "description": "Order Pay Shoe",
+            "product_group": "man",
+            "color_breakdown": "black10p",
+            "unit": "pair",
+            "selling_price": 10000,
+        }],
+    })
+    assert order_res.status_code == 201
+    order_id = order_res.json()["order_id"]
+
+    db_session.add(WholesaleStockMovement(
+        branch_id=branch.id,
+        order_id=order_id,
+        stock_code="ORD-PAY-01",
+        description="Order Pay Shoe",
+        product_group=ProductGroup.MAN,
+        color_breakdown="black10p",
+        quantity_pairs=10,
+        location="Warehouse",
+        delivered_on=date(2026, 10, 2),
+        recorded_by_user_id="test-user-id",
+    ))
+    db_session.commit()
+
+    pay_res = authed_client.post(f"/api/wholesale/orders/{order_id}/payments", json={
+        "paid_on": "2026-10-02",
+        "amount": 50000,
+        "paid_quantity_pairs": 5,
+    })
+    assert pay_res.status_code == 201
+    payment = db_session.query(WholesalePayment).filter(WholesalePayment.order_id == order_id).one()
+    assert payment.direction == "customer"
+    assert payment.paid_quantity_pairs == 5
+
+    patch_res = authed_client.patch(
+        f"/api/wholesale/orders/{order_id}/payments/{payment.id}",
+        json={"paid_on": "2026-10-02", "amount": 50000, "paid_quantity_pairs": 8},
+    )
+    assert patch_res.status_code == 200
+    db_session.refresh(payment)
+    assert payment.paid_quantity_pairs == 8
+
+
+
+

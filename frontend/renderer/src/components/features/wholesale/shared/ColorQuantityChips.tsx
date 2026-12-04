@@ -47,23 +47,23 @@ export function ColorQuantityChips({
   const chips = colorChips(entries, unit, conversions);
 
   return (
-    <div className="flex flex-wrap items-center gap-1">
+    <div className="flex flex-wrap items-center gap-2 py-0.5">
       {chips.map(({ color, pairs, amount }) => {
         return (
           <span
             key={color.toLowerCase()}
             title={`${color}: ${formatSets(pairs, conversions)} = ${pairs} pairs`}
-            className="inline-flex items-center gap-1 whitespace-nowrap rounded-md border border-border-strong/50 bg-bg-subtle px-1.5 py-0.5 text-[11px] text-text-primary shadow-xs"
+            className="inline-flex items-center gap-1 whitespace-nowrap rounded border border-border/70 bg-bg-subtle/60 px-1.5 py-0 text-[11px] leading-5 text-text-primary"
           >
             <span
               aria-hidden="true"
-              className="h-2.5 w-2.5 shrink-0 rounded-full border border-border"
+              className="h-2 w-2 shrink-0 rounded-full border border-border/80"
               style={{
                 backgroundColor:
                   COLOR_SWATCHES[color.toLowerCase()] ?? "#94a3b8",
               }}
             />
-            <span className="capitalize">{color}</span>
+            <span className="capitalize text-text-secondary">{color}</span>
             <strong className="font-semibold tabular-nums">{amount}</strong>
           </span>
         );

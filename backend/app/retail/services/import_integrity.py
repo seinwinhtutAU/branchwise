@@ -11,6 +11,7 @@ from app.retail.models.purchase import Purchase
 from app.retail.models.purchase_number_ignore import PurchaseNumberIgnore
 from app.retail.models.sale import Sale
 from app.retail.models.stock_level import StockLevel
+from app.services import response_cache
 
 
 _PURCHASE_NUMBER_PATTERN = re.compile(r"^(.*?)(\d+)$")
@@ -38,57 +39,72 @@ def latest_daily_data_dates(
 def imported_data_date_ranges(
     db: Session, branch_id: str
 ) -> dict[str, tuple[date | None, date | None]]:
-    """Return each import type's earliest and latest business dates.
+    """Return each import type's earliest and latest business dates."""
+    return imported_data_date_ranges_by_branch(db, [branch_id])[branch_id]
 
-    These are coverage ranges for Import Health, so they use the records' business
-    dates rather than ImportBatch.created_at: a file confirmed today can contain an
-    older report.
-    """
-    query_ranges = {
-        "sales": db.query(func.min(Sale.sale_date), func.max(Sale.sale_date))
-        .filter(Sale.branch_id == branch_id)
-        .one(),
-        "inventory": db.query(
-            func.min(StockLevel.snapshot_at), func.max(StockLevel.snapshot_at)
-        )
-        .filter(StockLevel.branch_id == branch_id)
-        .one(),
-        "purchase": db.query(
-            func.min(Purchase.purchase_date), func.max(Purchase.purchase_date)
-        )
-        .filter(Purchase.branch_id == branch_id)
-        .one(),
+
+def imported_data_date_ranges_by_branch(
+    db: Session, branch_ids: list[str]
+) -> dict[str, dict[str, tuple[date | None, date | None]]]:
+    """Batch earliest/latest business dates across branches in 3 GROUP BY queries."""
+    empty = {
+        branch_id: {
+            "sales": (None, None),
+            "inventory": (None, None),
+            "purchase": (None, None),
+        }
+        for branch_id in branch_ids
     }
+    if not branch_ids:
+        return empty
 
     def as_date(value: date | None) -> date | None:
         return value.date() if hasattr(value, "date") else value
 
-    return {
-        import_type: (as_date(earliest), as_date(latest))
-        for import_type, (earliest, latest) in query_ranges.items()
-    }
+    for branch_id, earliest, latest in (
+        db.query(Sale.branch_id, func.min(Sale.sale_date), func.max(Sale.sale_date))
+        .filter(Sale.branch_id.in_(branch_ids))
+        .group_by(Sale.branch_id)
+        .all()
+    ):
+        if branch_id in empty:
+            empty[branch_id]["sales"] = (as_date(earliest), as_date(latest))
+
+    for branch_id, earliest, latest in (
+        db.query(
+            StockLevel.branch_id,
+            func.min(StockLevel.snapshot_at),
+            func.max(StockLevel.snapshot_at),
+        )
+        .filter(StockLevel.branch_id.in_(branch_ids))
+        .group_by(StockLevel.branch_id)
+        .all()
+    ):
+        if branch_id in empty:
+            empty[branch_id]["inventory"] = (as_date(earliest), as_date(latest))
+
+    for branch_id, earliest, latest in (
+        db.query(
+            Purchase.branch_id,
+            func.min(Purchase.purchase_date),
+            func.max(Purchase.purchase_date),
+        )
+        .filter(Purchase.branch_id.in_(branch_ids))
+        .group_by(Purchase.branch_id)
+        .all()
+    ):
+        if branch_id in empty:
+            empty[branch_id]["purchase"] = (as_date(earliest), as_date(latest))
+
+    return empty
 
 
-def _missing_purchase_number_gaps(db: Session, branch_id: str) -> list[dict]:
-    """Find internal gaps in each purchase-number prefix sequence.
-
-    A sequence is only checked between the smallest and largest number already in the
-    system. We cannot know whether the first or next supplier number exists elsewhere,
-    but a gap such as STR00049 -> STR00111 is conclusive evidence that records are
-    missing from this branch's import history.
-    """
+def _parse_purchase_sequences(
+    raw_numbers: list[str],
+) -> tuple[dict[str, set[int]], dict[str, int]]:
     sequences: dict[str, set[int]] = defaultdict(set)
     widths: dict[str, int] = defaultdict(int)
-
-    rows = (
-        db.query(Purchase.purchase_number)
-        .filter(
-            Purchase.branch_id == branch_id,
-            Purchase.purchase_number.is_not(None),
-        )
-        .all()
-    )
-    for (raw_number,) in rows:
+    for raw_number in raw_numbers:
         value = raw_number.strip() if raw_number else ""
         match = _PURCHASE_NUMBER_PATTERN.fullmatch(value)
         if not match:
@@ -96,7 +112,12 @@ def _missing_purchase_number_gaps(db: Session, branch_id: str) -> list[dict]:
         prefix, digits = match.groups()
         sequences[prefix].add(int(digits))
         widths[prefix] = max(widths[prefix], len(digits))
+    return sequences, widths
 
+
+def _gaps_from_sequences(
+    sequences: dict[str, set[int]], widths: dict[str, int]
+) -> list[dict]:
     gaps: list[dict] = []
     for prefix, numbers in sequences.items():
         ordered = sorted(numbers)
@@ -115,9 +136,22 @@ def _missing_purchase_number_gaps(db: Session, branch_id: str) -> list[dict]:
                     "missing_count": end - start + 1,
                 }
             )
-
     gaps.sort(key=lambda gap: (gap["prefix"], gap["start"]))
     return gaps
+
+
+def _missing_purchase_number_gaps(db: Session, branch_id: str) -> list[dict]:
+    """Find internal gaps in each purchase-number prefix sequence."""
+    rows = (
+        db.query(Purchase.purchase_number)
+        .filter(
+            Purchase.branch_id == branch_id,
+            Purchase.purchase_number.is_not(None),
+        )
+        .all()
+    )
+    sequences, widths = _parse_purchase_sequences([row[0] for row in rows])
+    return _gaps_from_sequences(sequences, widths)
 
 
 def _subtract_ignored_ranges(gap: dict, ignored_ranges: list[PurchaseNumberIgnore]) -> list[dict]:
@@ -151,29 +185,14 @@ def _subtract_ignored_ranges(gap: dict, ignored_ranges: list[PurchaseNumberIgnor
     ]
 
 
-def purchase_number_integrity(db: Session, branch_id: str, *, include_ignored: bool = False) -> dict:
-    """Find purchase-number gaps, excluding ranges a manager deliberately accepted."""
-    raw_gaps = _missing_purchase_number_gaps(db, branch_id)
-    sequences: dict[str, set[int]] = defaultdict(set)
-    for (raw_number,) in (
-        db.query(Purchase.purchase_number)
-        .filter(Purchase.branch_id == branch_id, Purchase.purchase_number.is_not(None))
-        .all()
-    ):
-        value = raw_number.strip() if raw_number else ""
-        match = _PURCHASE_NUMBER_PATTERN.fullmatch(value)
-        if match:
-            sequences[match.group(1)].add(int(match.group(2)))
-
-    ignored = (
-        db.query(PurchaseNumberIgnore)
-        .filter(
-            PurchaseNumberIgnore.branch_id == branch_id,
-            PurchaseNumberIgnore.ignored_at.is_not(None),
-        )
-        .order_by(PurchaseNumberIgnore.prefix, PurchaseNumberIgnore.start_number)
-        .all()
-    )
+def _build_branch_integrity(
+    raw_numbers: list[str],
+    ignored: list[PurchaseNumberIgnore],
+    *,
+    include_ignored: bool,
+) -> dict:
+    sequences, widths = _parse_purchase_sequences(raw_numbers)
+    raw_gaps = _gaps_from_sequences(sequences, widths)
     gaps = [piece for gap in raw_gaps for piece in _subtract_ignored_ranges(gap, ignored)]
     result = {
         "numbered_purchase_count": sum(len(numbers) for numbers in sequences.values()),
@@ -195,6 +214,53 @@ def purchase_number_integrity(db: Session, branch_id: str, *, include_ignored: b
             for row in ignored
         ]
     return result
+
+
+def purchase_number_integrity(db: Session, branch_id: str, *, include_ignored: bool = False) -> dict:
+    """Find purchase-number gaps, excluding ranges a manager deliberately accepted."""
+    return purchase_number_integrity_by_branch(
+        db, [branch_id], include_ignored=include_ignored
+    )[branch_id]
+
+
+def purchase_number_integrity_by_branch(
+    db: Session, branch_ids: list[str], *, include_ignored: bool = False
+) -> dict[str, dict]:
+    """Batch purchase-number gap analysis across branches in 2 SQL queries."""
+    if not branch_ids:
+        return {}
+    numbers_by_branch: dict[str, list[str]] = defaultdict(list)
+    for b_id, raw_number in (
+        db.query(Purchase.branch_id, Purchase.purchase_number)
+        .filter(
+            Purchase.branch_id.in_(branch_ids),
+            Purchase.purchase_number.is_not(None),
+        )
+        .all()
+    ):
+        if b_id is not None:
+            numbers_by_branch[b_id].append(raw_number)
+
+    ignored_by_branch: dict[str, list[PurchaseNumberIgnore]] = defaultdict(list)
+    for row in (
+        db.query(PurchaseNumberIgnore)
+        .filter(
+            PurchaseNumberIgnore.branch_id.in_(branch_ids),
+            PurchaseNumberIgnore.ignored_at.is_not(None),
+        )
+        .order_by(PurchaseNumberIgnore.prefix, PurchaseNumberIgnore.start_number)
+        .all()
+    ):
+        ignored_by_branch[row.branch_id].append(row)
+
+    return {
+        b_id: _build_branch_integrity(
+            numbers_by_branch.get(b_id, []),
+            ignored_by_branch.get(b_id, []),
+            include_ignored=include_ignored,
+        )
+        for b_id in branch_ids
+    }
 
 
 def ignore_purchase_number_gap(
@@ -244,6 +310,9 @@ def ignore_purchase_number_gap(
     row.ignored_at = datetime.now()
     row.ignored_by = user_id
     db.commit()
+    response_cache.clear_prefix("import_freshness")
+    response_cache.clear_prefix("branch_alerts")
+    response_cache.clear_prefix("dashboard_alerts_summary")
     return row
 
 
@@ -265,3 +334,6 @@ def restore_purchase_number_gap(
     row.ignored_at = None
     row.ignored_by = None
     db.commit()
+    response_cache.clear_prefix("import_freshness")
+    response_cache.clear_prefix("branch_alerts")
+    response_cache.clear_prefix("dashboard_alerts_summary")

@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useRef, useState } from "react";
 import { type Session } from "@renderer/lib/auth";
 import { useToast } from "@renderer/lib/useToast";
 import { Modal } from "@renderer/components/ui/Modal";
@@ -24,7 +24,7 @@ export function AddSlipModal({
   session: Session;
   voucher: SupplierVoucher;
   onClose: () => void;
-  onDone: () => void;
+  onDone: () => void | Promise<void>;
 }): React.JSX.Element {
   const showToast = useToast();
   const [cargo, setCargo] = useState("");
@@ -32,17 +32,20 @@ export function AddSlipModal({
   const [sentOn, setSentOn] = useState(todayIso());
   const [gate, setGate] = useState(voucher.receiving_gate ?? "");
   const [busy, setBusy] = useState(false);
+  const submittingRef = useRef(false);
 
   async function handleSubmit(): Promise<void> {
+    if (submittingRef.current) return;
     if (!cargo.trim()) {
-      showToast("error", "Say which carrier is carrying it.");
+      showToast("error", "Enter a carrier name.");
       return;
     }
     if (!gate.trim()) {
-      showToast("error", "Say where it will arrive.");
+      showToast("error", "Enter a receiving gate.");
       return;
     }
     const count = parseInt(packages.replace(/\D/g, ""), 10) || 0;
+    submittingRef.current = true;
     setBusy(true);
     try {
       await createShipment(session, {
@@ -55,8 +58,8 @@ export function AddSlipModal({
         total_unit: "set",
         stops: [{ ...newStop(null, gate.trim(), "", true), packages_sent: count }],
       });
+      await onDone();
       showToast("success", "Shipment added.");
-      onDone();
       onClose();
     } catch (err) {
       showToast(
@@ -64,6 +67,7 @@ export function AddSlipModal({
         err instanceof Error ? err.message : "Could not add the shipment.",
       );
     } finally {
+      submittingRef.current = false;
       setBusy(false);
     }
   }
@@ -71,8 +75,8 @@ export function AddSlipModal({
   return (
     <Modal
       open
-      onClose={onClose}
-      title="Add the supplier's shipment"
+      onClose={busy ? () => {} : onClose}
+      title="Add shipment"
       size="md"
       primaryAction={{
         label: "Add shipment",
@@ -83,11 +87,6 @@ export function AddSlipModal({
       secondaryAction={{ label: "Cancel", onClick: onClose, disabled: busy }}
     >
       <div className="space-y-4 text-xs">
-        <p className="text-text-muted">
-          Write down what the supplier's shipment says. If you do not know the number of
-          packages yet, leave it empty and fill it in later. Stops on the way
-          can be added afterwards on the route.
-        </p>
         <NamedInput
           list="carriers"
           noun="carrier"
@@ -114,6 +113,7 @@ export function AddSlipModal({
           />
         </div>
         <PlaceInput
+          role="gate"
           label="Receiving gate"
           placeholder="Choose or type a gate"
           value={gate}

@@ -10,7 +10,8 @@ day with no purchase import is normal, not a gap (see docs' "purchases are not d
 from datetime import date, datetime, timedelta
 
 from fastapi import HTTPException, status
-from sqlalchemy.orm import Session
+from sqlalchemy import func
+from sqlalchemy.orm import Session, joinedload
 
 from app.models.branch import Branch
 from app.models.user import User
@@ -18,6 +19,7 @@ from app.retail.models.branch_closure import BranchClosure
 from app.retail.models.import_batch import ImportType
 from app.retail.models.sale import Sale
 from app.retail.models.stock_level import StockLevel
+from app.services import response_cache
 from app.services.branches import list_retail_branches
 
 # The two daily-expected import types this check covers.
@@ -36,17 +38,20 @@ def _existing_sale_dates(db: Session) -> dict[str, set[date]]:
 
 
 def _existing_inventory_dates(db: Session) -> dict[str, set[date]]:
-    """StockLevel keeps full history (many snapshots can land on the same day), so this
-    reads the raw timestamps and truncates to a date in Python rather than doing a
-    second aggregate query — the whole database is small enough that this is cheap,
-    and it sidesteps a date-truncation function behaving differently across the
-    Postgres/SQLite dialects this app runs against (production vs. tests)."""
-    rows = db.query(StockLevel.branch_id, StockLevel.snapshot_at).all()
+    """Aggregate distinct snapshot dates in SQL rather than transferring every historical
+    stock_levels row across the network just to truncate timestamps in Python."""
+    rows = (
+        db.query(StockLevel.branch_id, func.date(StockLevel.snapshot_at))
+        .filter(StockLevel.branch_id.isnot(None), StockLevel.snapshot_at.isnot(None))
+        .distinct()
+        .all()
+    )
     result: dict[str, set[date]] = {}
-    for branch_id, snapshot_at in rows:
-        if branch_id is None or snapshot_at is None:
+    for branch_id, raw_day in rows:
+        if branch_id is None or raw_day is None:
             continue
-        result.setdefault(branch_id, set()).add(snapshot_at.date())
+        day = date.fromisoformat(raw_day) if isinstance(raw_day, str) else raw_day
+        result.setdefault(branch_id, set()).add(day)
     return result
 
 
@@ -63,8 +68,11 @@ def _missing_days(existing: set[date], through: date) -> list[date]:
 
 
 def _active_closures(db: Session, branch_ids: list[str]) -> dict[tuple[str, ImportType, date], BranchClosure]:
+    if not branch_ids:
+        return {}
     rows = (
         db.query(BranchClosure)
+        .options(joinedload(BranchClosure.closed_by_user))
         .filter(
             BranchClosure.branch_id.in_(branch_ids),
             BranchClosure.closure_type.in_(CHECKED_TYPES),
@@ -88,42 +96,52 @@ def _day_entry(day: date, closure: BranchClosure | None) -> dict:
 
 
 def build_import_completeness(db: Session, user: User) -> dict:
-    branches_query = list_retail_branches(db)
-    if user.branch_id is not None:
-        branches_query = branches_query.filter(Branch.id == user.branch_id)
-    branches = branches_query.all()
+    cache_key = (
+        "import_completeness",
+        user.branch_id,
+        date.today(),
+        response_cache.import_data_version(db, user.branch_id),
+    )
 
-    through = date.today() - timedelta(days=1)
-    sale_dates_by_branch = _existing_sale_dates(db)
-    inventory_dates_by_branch = _existing_inventory_dates(db)
-    closures = _active_closures(db, [b.id for b in branches])
+    def _compute() -> dict:
+        branches_query = list_retail_branches(db)
+        if user.branch_id is not None:
+            branches_query = branches_query.filter(Branch.id == user.branch_id)
+        branches = branches_query.all()
 
-    results: list[dict] = []
-    for branch in branches:
-        sales_missing = _missing_days(sale_dates_by_branch.get(branch.id, set()), through)
-        inventory_missing = _missing_days(inventory_dates_by_branch.get(branch.id, set()), through)
-        sales_days = [
-            _day_entry(day, closures.get((branch.id, ImportType.SALES, day))) for day in sales_missing
-        ]
-        inventory_days = [
-            _day_entry(day, closures.get((branch.id, ImportType.INVENTORY, day))) for day in inventory_missing
-        ]
-        results.append(
-            {
-                "branch_id": branch.id,
-                "branch_name": branch.name,
-                "sales": {
-                    "days": sales_days,
-                    "open_count": sum(1 for d in sales_days if d["status"] == "open"),
-                },
-                "inventory": {
-                    "days": inventory_days,
-                    "open_count": sum(1 for d in inventory_days if d["status"] == "open"),
-                },
-            }
-        )
+        through = date.today() - timedelta(days=1)
+        sale_dates_by_branch = _existing_sale_dates(db)
+        inventory_dates_by_branch = _existing_inventory_dates(db)
+        closures = _active_closures(db, [b.id for b in branches])
 
-    return {"checked_through": through.isoformat(), "branches": results}
+        results: list[dict] = []
+        for branch in branches:
+            sales_missing = _missing_days(sale_dates_by_branch.get(branch.id, set()), through)
+            inventory_missing = _missing_days(inventory_dates_by_branch.get(branch.id, set()), through)
+            sales_days = [
+                _day_entry(day, closures.get((branch.id, ImportType.SALES, day))) for day in sales_missing
+            ]
+            inventory_days = [
+                _day_entry(day, closures.get((branch.id, ImportType.INVENTORY, day))) for day in inventory_missing
+            ]
+            results.append(
+                {
+                    "branch_id": branch.id,
+                    "branch_name": branch.name,
+                    "sales": {
+                        "days": sales_days,
+                        "open_count": sum(1 for d in sales_days if d["status"] == "open"),
+                    },
+                    "inventory": {
+                        "days": inventory_days,
+                        "open_count": sum(1 for d in inventory_days if d["status"] == "open"),
+                    },
+                }
+            )
+
+        return {"checked_through": through.isoformat(), "branches": results}
+
+    return response_cache.cached(cache_key, _compute)
 
 
 def _parse_closure_type(import_type: str) -> ImportType:
@@ -167,6 +185,7 @@ def close_missing_day(
     closure.closed_at = datetime.now()
     closure.closed_by = user.id
     db.commit()
+    response_cache.clear_prefix("import_completeness")
     return closure
 
 
@@ -186,3 +205,4 @@ def reopen_missing_day(db: Session, branch_id: str, import_type: str, closure_da
     closure.closed_at = None
     closure.closed_by = None
     db.commit()
+    response_cache.clear_prefix("import_completeness")

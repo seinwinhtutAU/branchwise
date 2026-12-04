@@ -9,6 +9,7 @@ import { PlusIcon } from "@renderer/components/ui/icons";
 import { Input } from "@renderer/components/ui/Input";
 import { Spinner } from "@renderer/components/ui/Spinner";
 import { Textarea } from "@renderer/components/ui/Textarea";
+import { ConfirmDialog } from "@renderer/components/ui/ConfirmDialog";
 import { onlyDigits } from "@renderer/components/features/wholesale/shared/shared";
 import { CopyButton, EDITABLE, FloatingLayer } from "./ui";
 
@@ -88,9 +89,14 @@ export function CellInput({
 }): React.JSX.Element {
   const [focused, setFocused] = useState(false);
   const decimalText = useDecimalText(value, onChange, maxDecimals);
+  const numericVal = Number(value);
+  const isInt = Math.abs(numericVal - Math.round(numericVal)) < 0.001;
   const shown =
-    suffix && !focused && value !== "" && Number.isFinite(Number(value))
-      ? `${Number(value).toLocaleString("en-US", { maximumFractionDigits: 2 })} ${suffix}`
+    suffix && !focused && value !== "" && Number.isFinite(numericVal)
+      ? `${numericVal.toLocaleString("en-US", {
+          minimumFractionDigits: isInt ? 0 : 2,
+          maximumFractionDigits: 2,
+        })} ${suffix}`
       : decimal
         ? decimalText.text
         : value;
@@ -158,6 +164,7 @@ export type SuggestionEntry =
       value: string;
       label?: React.ReactNode;
       badge?: React.ReactNode;
+      searchText?: string;
       onSelect?: () => void;
     };
 
@@ -179,8 +186,12 @@ export function SuggestInput({
   onBlur,
   onAddNew,
   addLabel = "Add",
+  noun,
+  confirmOnClose = true,
+  revertOnCancel = false,
   footer,
   onPopupClose,
+  onDismissed,
   popupClassName,
   popupListClassName,
   matchPopupWidth = true,
@@ -202,10 +213,18 @@ export function SuggestInput({
   onAddNew?: (name: string) => void | Promise<unknown>;
   /** What the add row says before the name, e.g. "Add new place". */
   addLabel?: string;
+  /** Noun for the item being added, e.g. "carrier", "place", "fee type", "customer", "supplier". */
+  noun?: string;
+  /** When true, prompt user with a confirm dialog if popup closes with an unadded new value. Defaults to true when onAddNew is provided. */
+  confirmOnClose?: boolean;
+  /** When true, clears input if new value is not added to records (e.g. user cancels dialog or dismisses). */
+  revertOnCancel?: boolean;
   /** Extra actions shown at the bottom of the suggestion popup. */
   footer?: React.ReactNode;
   /** Called when this menu is dismissed, including a click outside it. */
   onPopupClose?: () => void;
+  /** Called when the user explicitly dismisses (skips or Escapes) the new item prompt. */
+  onDismissed?: (name: string) => void;
   /** Extra sizing or layout classes for the suggestion popup. */
   popupClassName?: string;
   /** Extra sizing or layout classes for the scrollable popup contents. */
@@ -217,14 +236,19 @@ export function SuggestInput({
 }): React.JSX.Element {
   const [open, setOpen] = useState(false);
   const [addingNew, setAddingNew] = useState(false);
+  const [pendingConfirm, setPendingConfirm] = useState<string | null>(null);
+  const [confirmingAdd, setConfirmingAdd] = useState(false);
+  const dismissedRef = useRef<Set<string>>(new Set());
+  const justAddedRef = useRef(false);
   const containerRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const dropdownRef = useRef<HTMLUListElement>(null);
 
   const query = value.trim().toLowerCase();
   const matches = suggestions.filter((entry) => {
-    const val = typeof entry === "string" ? entry : entry.value;
-    return query === "" ? true : val.toLowerCase().includes(query);
+    const search =
+      typeof entry === "string" ? entry : (entry.searchText ?? entry.value);
+    return query === "" ? true : search.toLowerCase().includes(query);
   });
   const canAdd =
     !!onAddNew &&
@@ -234,10 +258,61 @@ export function SuggestInput({
       return val.toLowerCase() === query;
     });
 
-  function closePopup(): void {
+  const latestRef = useRef({
+    value,
+    query,
+    canAdd,
+    confirmOnClose,
+    revertOnCancel,
+    onAddNew,
+    onChange,
+    onPopupClose,
+    onDismissed,
+  });
+  latestRef.current = {
+    value,
+    query,
+    canAdd,
+    confirmOnClose,
+    revertOnCancel,
+    onAddNew,
+    onChange,
+    onPopupClose,
+    onDismissed,
+  };
+
+  const closePopupRef = useRef<(suppressConfirm?: boolean) => void>(() => {});
+
+  function closePopup(suppressConfirm = false): void {
     setOpen(false);
-    onPopupClose?.();
+    const {
+      canAdd: currentCanAdd,
+      query: currentQuery,
+      value: currentValue,
+      confirmOnClose: currentConfirmOnClose,
+      revertOnCancel: currentRevertOnCancel,
+      onPopupClose: currentOnPopupClose,
+      onChange: currentOnChange,
+    } = latestRef.current;
+    currentOnPopupClose?.();
+    if (
+      !suppressConfirm &&
+      currentConfirmOnClose &&
+      currentCanAdd &&
+      !justAddedRef.current &&
+      !dismissedRef.current.has(currentQuery)
+    ) {
+      setPendingConfirm(currentValue.trim());
+    } else if (
+      !currentConfirmOnClose &&
+      currentRevertOnCancel &&
+      currentCanAdd &&
+      !justAddedRef.current
+    ) {
+      currentOnChange("");
+    }
   }
+  closePopupRef.current = closePopup;
 
   useEffect(() => {
     if (!open) return;
@@ -250,12 +325,12 @@ export function SuggestInput({
       ) {
         return;
       }
-      closePopup();
+      closePopupRef.current();
     }
     document.addEventListener("pointerdown", handlePointer, true);
     return () =>
       document.removeEventListener("pointerdown", handlePointer, true);
-  }, [open, onPopupClose]);
+  }, [open]);
 
   return (
     <div className="relative" ref={containerRef}>
@@ -284,9 +359,34 @@ export function SuggestInput({
         onFocus={() => {
           if (!disabled) setOpen(true);
         }}
-        onBlur={onBlur}
+        onBlur={(event) => {
+          onBlur?.();
+          const related = event.relatedTarget;
+          if (
+            !(
+              related instanceof Node &&
+              (containerRef.current?.contains(related) ||
+                dropdownRef.current?.contains(related))
+            )
+          ) {
+            closePopupRef.current();
+          }
+        }}
         onKeyDown={(event) => {
-          if (event.key === "Escape") closePopup();
+          if (event.key === "Escape") {
+            const q = latestRef.current.query;
+            const v = latestRef.current.value.trim();
+            dismissedRef.current.add(q);
+            latestRef.current.onDismissed?.(v);
+            if (latestRef.current.revertOnCancel && latestRef.current.canAdd) {
+              latestRef.current.onChange("");
+            }
+            closePopupRef.current(true);
+          } else if (event.key === "Tab") {
+            if (open) {
+              closePopupRef.current();
+            }
+          }
         }}
       />
       {open && (matches.length > 0 || canAdd || footer) && (
@@ -294,7 +394,7 @@ export function SuggestInput({
           anchorRef={inputRef}
           matchAnchorWidth={matchPopupWidth}
           className={cn(
-            "bg-bg-base border border-border rounded-md shadow-lg animate-fade-in",
+            "bg-bg-base border border-border/80 rounded-xl shadow-2xl ring-1 ring-black/[0.08] dark:ring-white/[0.12] animate-fade-in",
             popupClassName,
           )}
         >
@@ -316,13 +416,14 @@ export function SuggestInput({
                     type="button"
                     role="option"
                     aria-selected={name === value}
+                    onMouseDown={(e) => e.preventDefault()}
                     onClick={() => {
                       if (onSelect) {
                         onSelect();
                       } else {
                         onChange(name);
                       }
-                      closePopup();
+                      closePopup(true);
                     }}
                     className="w-full text-left px-3 py-2 text-sm text-text-secondary transition-colors duration-150 hover:bg-bg-subtle hover:text-text-primary flex items-center justify-between gap-2"
                   >
@@ -341,33 +442,35 @@ export function SuggestInput({
                 <button
                   type="button"
                   disabled={addingNew}
+                  onMouseDown={(e) => e.preventDefault()}
                   onClick={async () => {
                     if (addingNew) return;
                     setAddingNew(true);
+                    justAddedRef.current = true;
                     try {
                       await onAddNew?.(value.trim());
-                      closePopup();
+                      closePopup(true);
                     } catch {
                       // Handled by caller's toast
                     } finally {
                       setAddingNew(false);
+                      justAddedRef.current = false;
                     }
                   }}
                   className={cn(
-                    "flex w-full items-center gap-2 px-3 py-2 text-left text-sm text-text-secondary transition-colors duration-150 hover:bg-bg-subtle hover:text-text-primary",
-                    matches.length > 0 && "border-t border-border",
-                    addingNew &&
-                      "opacity-75 cursor-wait bg-brand-subtle/30 text-brand",
+                    "flex w-full items-center gap-2 px-3 py-2.5 text-left text-sm font-medium text-brand bg-brand-subtle/35 transition-colors duration-150 hover:bg-brand-subtle hover:text-brand cursor-pointer",
+                    matches.length > 0 && "border-t border-brand/20",
+                    addingNew && "opacity-75 cursor-wait",
                   )}
                 >
                   {addingNew ? (
-                    <Spinner className="h-3.5 w-3.5 shrink-0 text-brand" />
+                    <Spinner className="h-4 w-4 shrink-0 text-brand" />
                   ) : (
-                    <PlusIcon className="h-3.5 w-3.5 shrink-0 text-brand" />
+                    <PlusIcon className="h-4 w-4 shrink-0 text-brand" />
                   )}
                   <span>
                     {addingNew ? "Adding" : addLabel}{" "}
-                    <span className="font-semibold text-text-primary">
+                    <span className="font-bold text-brand bg-brand-subtle px-1.5 py-0.5 rounded border border-brand/30">
                       “{value.trim()}”
                     </span>
                     {addingNew ? "..." : ""}
@@ -386,6 +489,51 @@ export function SuggestInput({
             )}
           </ul>
         </FloatingLayer>
+      )}
+      {pendingConfirm && (
+        <ConfirmDialog
+          isOpen={Boolean(pendingConfirm)}
+          title={
+            noun
+              ? `New ${noun}: “${pendingConfirm}”`
+              : `New item: “${pendingConfirm}”`
+          }
+          message={
+            <span>
+              Save{" "}
+              <span className="font-semibold text-text-primary">
+                “{pendingConfirm}”
+              </span>{" "}
+              to your {noun ? `${noun}s` : "records"} for future use?
+            </span>
+          }
+          confirmLabel={noun ? `Save ${noun}` : "Save"}
+          cancelLabel="Not now"
+          loading={confirmingAdd}
+          onConfirm={async () => {
+            if (!onAddNew || confirmingAdd) return;
+            setConfirmingAdd(true);
+            justAddedRef.current = true;
+            try {
+              await onAddNew(pendingConfirm);
+              setPendingConfirm(null);
+            } catch {
+              // Handled by caller's toast
+            } finally {
+              setConfirmingAdd(false);
+              justAddedRef.current = false;
+            }
+          }}
+          onCancel={() => {
+            const trimmed = pendingConfirm.trim();
+            dismissedRef.current.add(trimmed.toLowerCase());
+            latestRef.current.onDismissed?.(trimmed);
+            if (latestRef.current.revertOnCancel) {
+              latestRef.current.onChange("");
+            }
+            setPendingConfirm(null);
+          }}
+        />
       )}
     </div>
   );

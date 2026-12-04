@@ -169,7 +169,17 @@ export function DashboardPage({
   // the reader just asked to update. The figures stay on screen while it happens; see
   // refreshEverything. useIsFetching() is React Query's own count of in-flight queries
   // anywhere in the app, the direct replacement for the old cache's useFetchInFlight.
-  const isFetching = useIsFetching() > 0;
+  const isFetching =
+    useIsFetching({
+      predicate: (query) => {
+        const keyUrl = query.queryKey[1];
+        return (
+          typeof keyUrl === "string" &&
+          keyUrl.includes("/api/dashboard/") &&
+          !keyUrl.includes("/api/dashboard/alerts-summary")
+        );
+      },
+    }) > 0;
 
   return (
     <div className="flex flex-col gap-3 px-1.5 sm:px-2.5 lg:px-3">

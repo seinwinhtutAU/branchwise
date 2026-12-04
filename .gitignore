@@ -31,6 +31,7 @@ backend/**/__pycache__
 backend/*.egg-info
 backend/app.db
 app.db
+*.db
 backend/.pytest_cache
 *.pyc
 

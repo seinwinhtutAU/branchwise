@@ -34,7 +34,7 @@ export function DiscountInput({
   onChange: (next: DiscountDraft) => void;
   className?: string;
 }): React.JSX.Element {
-  const unit: "amount" | "baht" = kind === "baht" ? "baht" : "amount";
+  const unit = kind === "none" ? "amount" : kind;
   const typed = Number(value) || 0;
   const typedRate = Number(rate) || 0;
   const worked = discountAmount(unit, typed, subtotal, typedRate);
@@ -63,8 +63,9 @@ export function DiscountInput({
         >
           {(
             [
-              ["amount", "Ks"],
-              ["baht", "฿"],
+              ["amount", "MMK"],
+              ["baht", "THB"],
+              ["percent", "%"],
             ] as const
           ).map(([id, label]) => (
             <button

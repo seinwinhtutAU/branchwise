@@ -28,21 +28,21 @@ export function ProductStockSummary({
       {/* Three numbers: what is here, what is promised, what is free */}
       <div data-explain="" className="grid grid-cols-3 divide-x divide-border/50 border-b border-border/60 bg-bg-subtle/20 px-2 py-4 text-xs sm:px-4">
         <div className="px-2 sm:px-3">
-          <span className="block text-[11px] font-semibold uppercase tracking-wider text-text-muted">
+          <span className="block text-xs font-semibold uppercase tracking-wider text-text-muted">
             Warehouse stock
           </span>
           <span
             className={cn(
               "mt-0.5 block text-lg font-bold tabular-nums",
-              onHandPairs > 0 ? "text-success" : "text-error",
+              onHandPairs > 0 ? "text-success" : "text-text-muted",
             )}
           >
             {formatSets(onHandPairs)}
           </span>
         </div>
         <div className="px-2 sm:px-3">
-          <span className="block text-[11px] font-semibold uppercase tracking-wider text-text-muted">
-            Order allocated
+          <span className="block text-xs font-semibold uppercase tracking-wider text-text-muted">
+            Customer needs
             {inOnePlace && (
               <span className="font-normal normal-case"> · all warehouses</span>
             )}
@@ -52,8 +52,8 @@ export function ProductStockSummary({
           </span>
         </div>
         <div className="px-2 sm:px-3">
-          <span className="block text-[11px] font-semibold uppercase tracking-wider text-text-muted">
-            Available stock
+          <span className="block text-xs font-semibold uppercase tracking-wider text-text-muted">
+            Free stock
             {inOnePlace && (
               <span className="font-normal normal-case"> · all warehouses</span>
             )}

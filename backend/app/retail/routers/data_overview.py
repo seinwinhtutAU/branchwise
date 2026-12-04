@@ -13,6 +13,7 @@ from app.retail.models.sale import Sale, SaleLine
 from app.models.user import User
 from app.retail.services.pricing import compute_profit, sale_line_pricer
 from app.retail.routers.common import require_retail_operations
+from app.services import response_cache
 
 router = APIRouter(prefix="/api/data-overview", tags=["data-overview"], dependencies=[Depends(require_retail_operations)])
 
@@ -48,6 +49,38 @@ def data_overview_date_bounds(
         "earliest_date": earliest_date.isoformat() if earliest_date else None,
         "latest_date": latest_date.isoformat() if latest_date else None,
     }
+
+
+def _cached_filter_options(db: Session, user: User) -> tuple[list[str], list[str]]:
+    """Cache distinct group and branch names per branch scope and import data version."""
+    cache_key = (
+        "data_overview_filters",
+        user.branch_id,
+        response_cache.import_data_version(db, user.branch_id),
+    )
+
+    def _compute() -> tuple[list[str], list[str]]:
+        groups = [
+            row[0]
+            for row in _scoped_query(db, user)
+            .with_entities(Product.group_name)
+            .filter(Product.group_name.isnot(None))
+            .distinct()
+            .order_by(Product.group_name)
+            .all()
+        ]
+        branches = [
+            row[0]
+            for row in _scoped_query(db, user)
+            .with_entities(Branch.name)
+            .filter(Branch.name.isnot(None))
+            .distinct()
+            .order_by(Branch.name)
+            .all()
+        ]
+        return groups, branches
+
+    return response_cache.cached(cache_key, _compute)
 
 
 @router.get("")
@@ -89,7 +122,13 @@ def get_data_overview(
     if not export:
         query = query.offset((page - 1) * page_size).limit(page_size)
     line_rows = query.all()
-    price_for = sale_line_pricer(db, {product.id for _, _, product, _ in line_rows})
+    row_dates = [sale.sale_date for _, sale, _, _ in line_rows]
+    price_for = sale_line_pricer(
+        db,
+        {product.id for _, _, product, _ in line_rows},
+        date_from=min(row_dates) if row_dates else None,
+        date_to=max(row_dates) if row_dates else None,
+    )
 
     rows = []
     for sale_line, sale, product, branch_row in line_rows:
@@ -124,23 +163,6 @@ def get_data_overview(
         )
 
     # Send all filter options, not only values found on this page.
-    groups = [
-        row[0]
-        for row in _scoped_query(db, user)
-        .with_entities(Product.group_name)
-        .filter(Product.group_name.isnot(None))
-        .distinct()
-        .order_by(Product.group_name)
-        .all()
-    ]
-    branches = [
-        row[0]
-        for row in _scoped_query(db, user)
-        .with_entities(Branch.name)
-        .filter(Branch.name.isnot(None))
-        .distinct()
-        .order_by(Branch.name)
-        .all()
-    ]
+    groups, branches = _cached_filter_options(db, user)
 
     return {"rows": rows, "total": total, "groups": groups, "branches": branches}

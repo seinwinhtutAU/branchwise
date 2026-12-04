@@ -21,9 +21,6 @@ import {
 } from "@renderer/components/ui/Table";
 import { ThemeSwitcher } from "@renderer/components/ui/ThemeSwitcher";
 import type { Profile } from "@renderer/components/features/types";
-import { FOREIGN_CURRENCIES } from "@renderer/components/features/wholesale/shared/currency";
-import { WholesaleProfitSettings } from "./WholesaleProfitSettings";
-import { WholesaleLogisticsSettings } from "@renderer/components/features/wholesale/masterData/WholesaleLogisticsSettings";
 
 interface Props {
   session: Session;
@@ -161,68 +158,8 @@ function NumberField({
   );
 }
 
-// An exchange rate is typed and stored as a decimal string, never rounded through
-// Number the way NumberField's other settings are — a wholesale order/voucher line
-// keeps whatever precision was saved here, and re-parsing it through a float would
-// silently lose digits off a rate like "120.123456789012".
-function RateField({
-  label,
-  value,
-  disabled,
-  onCommit,
-}: {
-  label: string;
-  value: string | undefined;
-  disabled: boolean;
-  onCommit: (value: string) => void;
-}): React.JSX.Element {
-  const [draft, setDraft] = useState(value ?? "");
-  useEffect(() => {
-    setDraft(value ?? "");
-  }, [value]);
-
-  function commit(): void {
-    const trimmed = draft.trim();
-    const parsed = Number(trimmed);
-    if (trimmed !== "" && Number.isFinite(parsed) && parsed > 0) {
-      if (trimmed !== value) onCommit(trimmed);
-    } else {
-      setDraft(value ?? "");
-    }
-  }
-
-  return (
-    <div className="flex flex-col gap-1.5">
-      <span className="text-sm font-medium text-text-secondary">{label}</span>
-      <div className="flex items-center gap-2">
-        <span className="text-sm font-semibold text-text-primary whitespace-nowrap">
-          1 {label} =
-        </span>
-        <div className="w-36">
-          <Input
-            type="text"
-            inputMode="decimal"
-            value={draft}
-            disabled={disabled}
-            placeholder="0"
-            onChange={(e) => setDraft(e.target.value.replace(/[^0-9.]/g, ""))}
-            onBlur={commit}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") e.currentTarget.blur();
-            }}
-            className="font-mono text-right"
-          />
-        </div>
-        <span className="text-sm font-semibold text-text-primary whitespace-nowrap">
-          Ks
-        </span>
-      </div>
-    </div>
-  );
-}
-
 type SettingsTab =
-  "general" | "reorder" | "checks" | "pricing" | "branches" | "wholesale";
+  "general" | "reorder" | "checks" | "pricing" | "branches";
 
 // Ten stacked cards was one long scroll with no shape to it, so related settings are
 // grouped and the groups are tabs — same pill control the Dashboard and Import Overview
@@ -237,7 +174,6 @@ const SETTINGS_TABS: {
   { id: "checks", label: "Data checks", retailOnly: true },
   { id: "pricing", label: "Buying price" },
   { id: "branches", label: "Branches" },
-  { id: "wholesale", label: "Wholesale" },
 ];
 
 function SettingsTabBar({
@@ -993,55 +929,6 @@ export function SettingsPage({
             </TableContainer>
           )}
         </Card>
-      )}
-
-      {canManageAdvancedSettings && tab === "wholesale" && (
-        <>
-          <Card>
-            <CardHeader
-              title="Exchange rates"
-              description="Today's Ks rate for each foreign currency, used to prefill new foreign currency transactions."
-            />
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-              {FOREIGN_CURRENCIES.map((code) => (
-                <div key={code}>
-                  {!settings ? (
-                    <Skeleton className="h-10 w-full" />
-                  ) : (
-                    <RateField
-                      label={code}
-                      value={settings.today_exchange_rates[code]}
-                      disabled={savingKeys.has("today_exchange_rates")}
-                      onCommit={(rate) =>
-                        handleSettingChange(
-                          "today_exchange_rates",
-                          { ...settings.today_exchange_rates, [code]: rate },
-                          `${code} rate updated`,
-                          `Couldn't update the ${code} rate`,
-                        )
-                      }
-                    />
-                  )}
-                </div>
-              ))}
-            </div>
-          </Card>
-
-          <WholesaleProfitSettings
-            rule={settings?.wholesale_profit}
-            disabled={savingKeys.has("wholesale_profit")}
-            onSave={(next) =>
-              handleSettingChange(
-                "wholesale_profit",
-                next,
-                "Selling price profit updated",
-                "Couldn't update the selling price profit",
-              )
-            }
-          />
-
-          <WholesaleLogisticsSettings session={session} />
-        </>
       )}
     </div>
   );

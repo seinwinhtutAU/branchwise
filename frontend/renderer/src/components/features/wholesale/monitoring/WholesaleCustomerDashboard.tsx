@@ -66,9 +66,6 @@ function CustomerSummary({
 }): React.JSX.Element {
   return (
     <Card className="overflow-hidden p-0">
-      <p className="border-b border-border bg-bg-subtle/40 px-4 py-3 text-sm font-medium text-text-primary">
-        {data.headline}
-      </p>
       <section className="grid grid-cols-1 divide-y divide-border sm:grid-cols-3 sm:divide-x sm:divide-y-0">
         <div className="px-4 py-4 sm:py-5">
           <div className="text-xs font-semibold uppercase tracking-wider text-text-muted">

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { receivingGateForStop } from "./PlaceSwitch";
+import { receivingGateForStop } from "./placeSwitchHelpers";
 import type { Shipment } from "../delivery/shipments";
 
 const shipment = {

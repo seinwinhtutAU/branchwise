@@ -10,7 +10,7 @@ from app.db.session import get_db
 from app.models.branch import Branch
 from app.models.user import User, UserRole
 from app.retail.services import branch_health as branch_health_service
-from app.retail.services.overview_cache import cached_overview
+from app.retail.services.overview_cache import cached_branch_alerts, cached_overview
 from app.services import dashboard as dashboard_service
 from app.services import response_cache
 from app.services.settings import get_purchase_warning_window_days, get_sale_warning_window_days
@@ -69,6 +69,80 @@ def _validate_period_or_dates(
             raise HTTPException(status.HTTP_400_BAD_REQUEST, "month cannot be in the future")
 
 
+def _all_branch_versions(db: Session, branch_ids: tuple[str, ...]) -> tuple[tuple[str, str], ...]:
+    versions = response_cache.import_data_versions_by_branch(db, branch_ids)
+    return tuple((branch_id, versions[branch_id]) for branch_id in branch_ids)
+
+
+@router.get("/alerts-summary")
+def get_alerts_summary(
+    user: User = Depends(get_current_app_user),
+    db: Session = Depends(get_db),
+) -> dict:
+    """Lightweight Business Alerts counts across the user's retail branches.
+
+    Uses `cached_branch_alerts` (evaluating only operational alert rules) and fetches
+    branch data versions in one GROUP BY query instead of computing full period scores
+    and COGS per branch.
+    """
+    if user.branch_id is not None:
+        branch = list_retail_branches(db).filter(Branch.id == user.branch_id).first()
+        branches = [branch] if branch is not None else []
+    else:
+        branches = list_retail_branches(db).all()
+
+    branch_ids = tuple(b.id for b in branches)
+    versions = response_cache.import_data_versions_by_branch(db, branch_ids)
+    sale_days = get_sale_warning_window_days(db)
+    purchase_days = get_purchase_warning_window_days(db)
+    cache_key = (
+        "dashboard_alerts_summary",
+        user.branch_id,
+        date.today(),
+        tuple((b.id, versions[b.id]) for b in branches),
+        sale_days,
+        purchase_days,
+    )
+
+    def _compute() -> dict:
+        items = []
+        for b in branches:
+            alerts = cached_branch_alerts(
+                db,
+                b.id,
+                data_version=versions[b.id],
+                sale_days=sale_days,
+                purchase_days=purchase_days,
+            )
+            items.append(
+                {
+                    "branch_id": b.id,
+                    "branch_name": b.name,
+                    "alert_count": len(alerts),
+                }
+            )
+        return {"branches": items}
+
+    return response_cache.cached(cache_key, _compute)
+
+
+@router.get("/decisions")
+def get_dashboard_decisions(
+    branch_id: str | None = Query(
+        None, description="Required for an admin account (no fixed branch); ignored otherwise"
+    ),
+    user: User = Depends(get_current_app_user),
+    db: Session = Depends(get_db),
+) -> dict:
+    """Lightweight Business Alerts payload for Summary's Recommended Decisions card."""
+    branch = _resolve_retail_branch(user, branch_id, db)
+    return {
+        "branch_id": branch.id,
+        "branch_name": branch.name,
+        "alerts": cached_branch_alerts(db, branch.id),
+    }
+
+
 @router.get("/overview")
 def get_overview_dashboard(
     # Overview compares periods, so 30 days is more useful than a noisy one-day view.
@@ -80,6 +154,9 @@ def get_overview_dashboard(
     branch_id: str | None = Query(
         None, description="Required for an admin account (no fixed branch); ignored otherwise"
     ),
+    include_metrics: bool = Query(
+        True, description="Include full snapshot metrics dictionary in response"
+    ),
     user: User = Depends(get_current_app_user),
     db: Session = Depends(get_db),
 ) -> dict:
@@ -87,7 +164,14 @@ def get_overview_dashboard(
     branch = _resolve_retail_branch(user, branch_id, db)
     # Overview is expensive, so cache it by branch, period, and day.
     return cached_overview(
-        db, branch.id, branch.name, period, date_from=date_from, date_to=date_to, month=month
+        db,
+        branch.id,
+        branch.name,
+        period,
+        date_from=date_from,
+        date_to=date_to,
+        month=month,
+        include_metrics=include_metrics,
     )
 
 
@@ -118,8 +202,8 @@ def put_health_weights(
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     branch_health_service.save_weights(db, dimensions, sub_metrics)
-    # Cached scores use the old weights, so clear them.
-    response_cache.clear()
+    # Cached scores use the old weights, so invalidate only overview caches.
+    response_cache.clear_prefix("dashboard_overview")
     return branch_health_service.weights_payload(db)
 
 
@@ -212,8 +296,8 @@ def get_all_cost_dashboard(
         month,
         date.today(),
         tuple(
-            (branch_id, response_cache.import_data_version(db, branch_id))
-            for branch_id in branch_ids
+            (branch_id, version)
+            for branch_id, version in _all_branch_versions(db, branch_ids)
         ),
     )
     return response_cache.cached(
@@ -263,8 +347,8 @@ def get_all_inventory_dashboard(
         "dashboard_all_inventory",
         date.today(),
         tuple(
-            (branch_id, response_cache.import_data_version(db, branch_id))
-            for branch_id in branch_ids
+            (branch_id, version)
+            for branch_id, version in _all_branch_versions(db, branch_ids)
         ),
     )
     return response_cache.cached(
@@ -331,8 +415,8 @@ def get_all_customer_dashboard(
         month,
         date.today(),
         tuple(
-            (branch_id, response_cache.import_data_version(db, branch_id))
-            for branch_id in branch_ids
+            (branch_id, version)
+            for branch_id, version in _all_branch_versions(db, branch_ids)
         ),
     )
     return response_cache.cached(
@@ -400,8 +484,8 @@ def get_all_summary_dashboard(
         month,
         date.today(),
         tuple(
-            (branch_id, response_cache.import_data_version(db, branch_id))
-            for branch_id in branch_ids
+            (branch_id, version)
+            for branch_id, version in _all_branch_versions(db, branch_ids)
         ),
     )
     return response_cache.cached(
@@ -437,8 +521,8 @@ def get_all_revenue_dashboard(
         month,
         date.today(),
         tuple(
-            (branch_id, response_cache.import_data_version(db, branch_id))
-            for branch_id in branch_ids
+            (branch_id, version)
+            for branch_id, version in _all_branch_versions(db, branch_ids)
         ),
     )
     return response_cache.cached(

@@ -48,10 +48,10 @@ def test_daily_operation_cost_parses_salary_rows_and_preserves_original(
 
         rows = db_session.query(SalaryRecord).order_by(SalaryRecord.branch).all()
         assert [(row.name, row.branch, float(row.salary), row.bonus) for row in rows] == [
-            ("Ma Phyo", "WestMall", 300000.0, None),
             ("Ma Pan Pan", "BranchAlpha", 250000.0, 0),
             ("Ma Mie", "CentralStore", 280000.0, 18000),
             ("Ma Hla", "Downtown", 230000.0, None),
+            ("Ma Phyo", "WestMall", 300000.0, None),
         ]
         assert {row.branch: row.branch_id for row in rows} == {
             "WestMall": "westmall",

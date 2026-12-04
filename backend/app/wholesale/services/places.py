@@ -53,26 +53,75 @@ def seed_places(db: Session) -> int:
 
 
 def warehouse_names(db: Session) -> set[str]:
-    """The places that are warehouses, lower-cased. Goods are only in stock (can be set aside for a
-    customer or delivered) at one of these; a receiving gate that is not a warehouse only counts."""
-    return {
-        name.strip().lower()
-        for (name,) in db.query(WholesalePlace.name).filter(WholesalePlace.is_warehouse.is_(True)).all()
-    }
+    """Deprecated permanent warehouse role set: places no longer hold a global warehouse role.
+
+    Kept as a hook returning an empty set in production so test fixtures (all_places_are_warehouses)
+    can still monkeypatch every location as directly sellable when testing unrelated flows.
+    """
+    return set()
 
 
 def is_warehouse(db: Session, name: str) -> bool:
     return (name or "").strip().lower() in warehouse_names(db)
 
 
-def ensure_warehouse(db: Session, name: str) -> None:
-    """Goods moved to a place are in a warehouse there, so the place is marked as one (and added
-    to the list when it is new). The caller commits."""
+def ensure_place(db: Session, name: str) -> None:
+    """Ensures a named place exists in WholesalePlace without stamping a permanent warehouse role."""
     clean = (name or "").strip()
     if not clean:
         return
     place = db.query(WholesalePlace).filter(func.lower(WholesalePlace.name) == clean.lower()).first()
     if place is None:
-        db.add(WholesalePlace(name=clean, active=True, is_warehouse=True))
-    elif not place.is_warehouse:
-        place.is_warehouse = True
+        db.add(WholesalePlace(name=clean, active=True, is_warehouse=False))
+        db.flush()
+
+
+def ensure_warehouse(db: Session, name: str) -> None:
+    """Backwards-compatible alias that registers the place without marking is_warehouse=True."""
+    ensure_place(db, name)
+
+
+def recent_place_roles(db: Session, branch_id: str | None = None) -> dict[str, list[str]]:
+    """Return recently used place names by contextual usage ('gates' vs 'warehouses') for smart UI sorting."""
+    canonical_by_lower = {
+        name.strip().lower(): name.strip()
+        for (name,) in db.query(WholesalePlace.name).filter(WholesalePlace.active.is_(True)).all()
+        if (name or "").strip()
+    }
+
+    def _dedupe(values: list[str]) -> list[str]:
+        seen: set[str] = set()
+        out: list[str] = []
+        for raw in values:
+            clean = (raw or "").strip()
+            if not clean:
+                continue
+            low = clean.lower()
+            if low in seen:
+                continue
+            seen.add(low)
+            out.append(canonical_by_lower.get(low, clean))
+        return out
+
+    gate_query = db.query(Receiving.gate).filter(Receiving.gate != "")
+    if branch_id is not None:
+        gate_query = gate_query.filter(Receiving.branch_id == branch_id)
+    gate_rows = (
+        gate_query.group_by(Receiving.gate)
+        .order_by(func.max(Receiving.received_on).desc(), func.max(Receiving.created_at).desc())
+        .all()
+    )
+
+    wh_query = db.query(StockTransfer.to_location).filter(StockTransfer.to_location != "")
+    if branch_id is not None:
+        wh_query = wh_query.filter(StockTransfer.branch_id == branch_id)
+    wh_rows = (
+        wh_query.group_by(StockTransfer.to_location)
+        .order_by(func.max(StockTransfer.moved_on).desc(), func.max(StockTransfer.created_at).desc())
+        .all()
+    )
+
+    return {
+        "gates": _dedupe([row[0] for row in gate_rows]),
+        "warehouses": _dedupe([row[0] for row in wh_rows]),
+    }

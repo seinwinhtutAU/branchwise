@@ -61,7 +61,7 @@ export function voucherProgress({
     };
   }
 
-  if (stage === "Counted at receiving" || stage === "Partly moved to warehouse") {
+  if (stage === "Counted at receiving" || stage === "Partly stocked in warehouse") {
     const waiting =
       (voucher.to_move_pairs ?? 0) + (voucher.to_count_pairs ?? 0);
     const done = Math.max(0, counted - waiting);

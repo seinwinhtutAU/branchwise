@@ -19,6 +19,7 @@ from app.wholesale.models.entities import (
     Receiving,
     ReceivingItem,
     ReceivingPackage,
+    ReceivingVoucherAllocation,
     Shipment,
     StockTransfer,
     StockTransferLine,
@@ -31,7 +32,6 @@ from app.wholesale.services.colors import color_qty_pairs_by_color
 from app.wholesale.services.inventory import effective_allocated_color_pairs
 from app.wholesale.services.places import warehouse_names
 from app.wholesale.services.shipments import final_received, total_lost
-from app.wholesale.services.supplier_vouchers_service import received_pairs_by_voucher_stock
 
 
 def _filter_branch(query, model, branch_id: str | None):
@@ -70,7 +70,7 @@ def _remember_metadata(
 
 def _color_text(colors: dict[str, int]) -> str:
     return ",".join(
-        f"{color}{pairs // 6}s" if pairs % 6 == 0 else f"{color}{pairs}p"
+        f"{color}{pairs // 6}s" if pairs % 6 == 0 and color.casefold() != "unspecified" else f"{color}{pairs}p"
         for color, pairs in sorted(colors.items())
         if pairs > 0
     )
@@ -123,8 +123,66 @@ def _shipment_stage_pairs(
     return at_supplier, still_to_come - at_supplier
 
 
-def stock_records(db: Session, branch_id: str | None) -> list[dict]:
+def stock_records(
+    db: Session,
+    branch_id: str | None,
+    *,
+    code_map: dict[str, str] | None = None,
+    warehouses: set[str] | None = None,
+) -> list[dict]:
     """Return one row per product seen anywhere in the wholesale pipeline."""
+    from app.wholesale.models.master_data import WholesaleProduct, WholesaleProductIdentity
+
+    all_products = (
+        db.query(WholesaleProduct)
+        .options(
+            selectinload(WholesaleProduct.stock_aliases),
+            selectinload(WholesaleProduct.identity).selectinload(
+                WholesaleProductIdentity.canonical_product
+            ),
+        )
+        .all()
+    )
+    active_by_code: dict[str, bool] = {}
+    catalog_description: dict[str, str] = {}
+    catalog_primary_group: dict[str, ProductGroup] = {}
+    catalog_groups: dict[str, list[str]] = {}
+    recognized_by_canonical: dict[str, list[str]] = defaultdict(list)
+    built_code_map: dict[str, str] = {} if code_map is None else code_map
+    for product in all_products:
+        identity = product.identity
+        canonical = (
+            identity.canonical_product
+            if identity is not None and identity.canonical_product is not None
+            else product
+        )
+        is_active = canonical.active
+        c_code = canonical.stock_code.strip().upper()
+        p_code = product.stock_code.strip().upper()
+        if canonical.description:
+            catalog_description.setdefault(c_code, canonical.description)
+        if canonical.product_group is not None:
+            catalog_primary_group.setdefault(c_code, canonical.product_group)
+        catalog_groups.setdefault(
+            c_code,
+            list(canonical.product_groups or [canonical.product_group.value]),
+        )
+        if code_map is None:
+            built_code_map[product.stock_code.casefold()] = canonical.stock_code
+        active_by_code[c_code] = is_active
+        active_by_code[p_code] = is_active
+        if p_code not in recognized_by_canonical[c_code]:
+            recognized_by_canonical[c_code].append(p_code)
+        for alias in product.stock_aliases:
+            if code_map is None:
+                built_code_map[alias.stock_code.casefold()] = canonical.stock_code
+            a_code = alias.stock_code.strip().upper()
+            active_by_code[a_code] = is_active
+            if a_code not in recognized_by_canonical[c_code]:
+                recognized_by_canonical[c_code].append(a_code)
+
+    code_map = built_code_map
+    code_for = lambda raw: code_map.get(raw.strip().casefold(), raw.strip().upper())
     metadata: dict[str, tuple[int, date, str, ProductGroup]] = {}
     sources: dict[str, set[str]] = defaultdict(set)
     references: dict[str, dict[str, set[str]]] = defaultdict(lambda: defaultdict(set))
@@ -135,8 +193,14 @@ def stock_records(db: Session, branch_id: str | None) -> list[dict]:
     received_today_by_code: dict[str, int] = defaultdict(int)
     delivered_today_by_code: dict[str, int] = defaultdict(int)
 
-    voucher_date: dict[str, date] = {}
-    voucher_lines_by_code: dict[str, list[tuple[str, int, int]]] = defaultdict(list)
+    voucher_dates: dict[tuple[str | None, str], date] = {}
+    voucher_lines_by_code: dict[str, list[tuple[tuple[str | None, str], int, int]]] = defaultdict(list)
+    codes_by_voucher: dict[tuple[str | None, str], set[str]] = defaultdict(set)
+    voucher_ordered_by_code: dict[str, int] = defaultdict(int)
+    voucher_customer_lost: dict[str, int] = defaultdict(int)
+    customer_delivered_by_code: dict[str, int] = defaultdict(int)
+    voucher_reserved: dict[tuple[tuple[str | None, str], str], int] = defaultdict(int)
+    voucher_customer_delivered: dict[tuple[tuple[str | None, str], str], int] = defaultdict(int)
 
     voucher_query = (
         db.query(SupplierVoucherLine, SupplierVoucher)
@@ -144,13 +208,14 @@ def stock_records(db: Session, branch_id: str | None) -> list[dict]:
     )
     voucher_query = _filter_branch(voucher_query, SupplierVoucher, branch_id)
     for line, voucher in voucher_query.all():
-        code = line.stock_code.strip()
+        code = code_for(line.stock_code)
         if not code:
             continue
         codes.add(code)
         sources[code].add("voucher")
         _add_ref(references[code], "voucher", voucher.voucher_no)
-        voucher_date[voucher.voucher_no] = max(voucher_date.get(voucher.voucher_no, voucher.voucher_date), voucher.voucher_date)
+        voucher_key = (voucher.branch_id, voucher.voucher_no)
+        voucher_dates[voucher_key] = voucher.voucher_date
         last_activity[code] = max(last_activity.get(code, voucher.voucher_date), voucher.voucher_date)
         _remember_metadata(metadata, code, line.description, line.product_group, voucher.voucher_date, 3)
         _remember_colors(
@@ -160,13 +225,18 @@ def stock_records(db: Session, branch_id: str | None) -> list[dict]:
             voucher.voucher_date,
             3,
         )
-        voucher_lines_by_code[code].append((voucher.voucher_no, max(0, line.quantity_pairs), max(0, line.lost_quantity_pairs)))
+        voucher_lines_by_code[code].append((voucher_key, max(0, line.quantity_pairs), max(0, line.lost_quantity_pairs)))
+        codes_by_voucher[voucher_key].add(code)
+        if (line.customer_name or "").strip():
+            qty_p = max(0, line.quantity_pairs)
+            del_p = max(0, line.delivered_quantity_pairs or 0)
+            lost_p = max(0, line.lost_quantity_pairs or 0)
+            voucher_ordered_by_code[code] += qty_p
+            voucher_customer_lost[code] += lost_p
+            voucher_reserved[(voucher_key, code)] += max(0, qty_p - del_p - lost_p)
+            voucher_customer_delivered[(voucher_key, code)] += del_p
 
-    received_by_voucher_stock = received_pairs_by_voucher_stock(
-        db, list(voucher_date), branch_id
-    )
-    received_total: dict[tuple[str, str], int] = defaultdict(int, received_by_voucher_stock)
-
+    received_total: dict[tuple[tuple[str | None, str], str], int] = defaultdict(int)
     received_by_location: dict[tuple[str, str], int] = defaultdict(int)
     received_colors: dict[tuple[str, str], dict[str, int]] = defaultdict(lambda: defaultdict(int))
     receiving_dates: dict[tuple[str, str], date] = {}
@@ -174,22 +244,35 @@ def stock_records(db: Session, branch_id: str | None) -> list[dict]:
 
     receiving_item_query = (
         db.query(ReceivingItem, ReceivingPackage, Receiving)
+        .options(selectinload(ReceivingItem.voucher_allocations).selectinload(ReceivingVoucherAllocation.voucher))
         .join(ReceivingPackage, ReceivingItem.package_id == ReceivingPackage.id)
         .join(Receiving, ReceivingPackage.receiving_id == Receiving.id)
         .filter(ReceivingPackage.opened.is_(True))
     )
     receiving_item_query = _filter_branch(receiving_item_query, Receiving, branch_id)
     for item, package, receiving in receiving_item_query.all():
-        code = item.stock_code.strip()
+        code = code_for(item.stock_code)
         if not code:
             continue
+        item_allocs = getattr(item, "voucher_allocations", None) or []
+        if item_allocs:
+            for alloc in item_allocs:
+                if alloc.voucher is not None:
+                    v_key = (alloc.voucher.branch_id, alloc.voucher.voucher_no)
+                    if v_key in voucher_dates:
+                        received_total[(v_key, code)] += int(alloc.quantity_pairs or 0)
+                        sources[code].add("voucher")
+                        _add_ref(references[code], "voucher", alloc.voucher.voucher_no)
+        elif receiving.voucher_no:
+            voucher_key = (receiving.branch_id, receiving.voucher_no)
+            if voucher_key in voucher_dates:
+                received_total[(voucher_key, code)] += int(item.quantity_pairs)
         codes.add(code)
         receiving_history.add(code)
         sources[code].add("receiving")
         if receiving.voucher_no:
             sources[code].add("voucher")
-        _add_ref(references[code], "receiving", receiving.receiving_no)
-        _add_ref(references[code], "voucher", receiving.voucher_no)
+            _add_ref(references[code], "voucher", receiving.voucher_no)
         if receiving.shipment_no:
             _add_ref(references[code], "shipment", receiving.shipment_no)
         occurred_on = package.received_on or receiving.received_on
@@ -210,9 +293,16 @@ def stock_records(db: Session, branch_id: str | None) -> list[dict]:
             received_colors[location_key][color] += pairs
         receiving_dates[location_key] = max(receiving_dates.get(location_key, occurred_on), occurred_on)
 
-    # Goods moved between places: a place gains what was transferred in and loses what went out.
+    # Goods moved between places: separate warehouse inflows, warehouse-to-warehouse outflows,
+    # and gate-to-warehouse outflows so a place holding gate stock AND temporary warehouse stock
+    # for different vouchers never mixes the two buckets.
+    transfer_in_by_location: dict[tuple[str, str], int] = defaultdict(int)
+    transfer_in_colors: dict[tuple[str, str], dict[str, int]] = defaultdict(lambda: defaultdict(int))
+    transfer_gate_out_by_location: dict[tuple[str, str], int] = defaultdict(int)
+    transfer_gate_out_colors: dict[tuple[str, str], dict[str, int]] = defaultdict(lambda: defaultdict(int))
+    transfer_wh_out_by_location: dict[tuple[str, str], int] = defaultdict(int)
+    transfer_wh_out_colors: dict[tuple[str, str], dict[str, int]] = defaultdict(lambda: defaultdict(int))
     transfer_by_location: dict[tuple[str, str], int] = defaultdict(int)
-    transfer_colors: dict[tuple[str, str], dict[str, int]] = defaultdict(lambda: defaultdict(int))
     transfer_dates: dict[tuple[str, str], date] = {}
     # Moved but not counted at the destination yet: on its way there, not in its stock.
     moving_by_place: dict[str, dict[str, int]] = defaultdict(lambda: defaultdict(int))
@@ -221,40 +311,57 @@ def stock_records(db: Session, branch_id: str | None) -> list[dict]:
     )
     transfer_query = _filter_branch(transfer_query, StockTransfer, branch_id)
     for line, transfer in transfer_query.all():
-        code = line.stock_code.strip()
+        code = code_for(line.stock_code)
         if not code:
             continue
         codes.add(code)
         sent_colors = color_qty_pairs_by_color(line.color_breakdown, line.unit, line.unit_conversions)
         if line.counted_quantity_pairs is None:
             moving_by_place[code][transfer.to_location] += max(0, line.quantity_pairs)
-        # The destination holds only what it has counted; the sender loses what was sent.
-        for place, sign, colors, amount in (
-            (transfer.to_location, 1, transfer_received_colors(line), transfer_received_pairs(line)),
-            (transfer.from_location, -1, sent_colors, line.quantity_pairs),
-        ):
-            key = (code, place)
-            transfer_by_location[key] += sign * amount
-            for color, pairs in colors.items():
-                transfer_colors[key][color] += sign * pairs
-            transfer_dates[key] = max(transfer_dates.get(key, transfer.moved_on), transfer.moved_on)
+
+        in_key = (code, transfer.to_location)
+        in_pairs = transfer_received_pairs(line)
+        in_colors = transfer_received_colors(line)
+        transfer_in_by_location[in_key] += in_pairs
+        transfer_by_location[in_key] += in_pairs
+        for color, pairs in in_colors.items():
+            transfer_in_colors[in_key][color] += pairs
+        transfer_dates[in_key] = max(transfer_dates.get(in_key, transfer.moved_on), transfer.moved_on)
+
+        out_key = (code, transfer.from_location)
+        transfer_by_location[out_key] -= line.quantity_pairs
+        if transfer.voucher_id is not None or getattr(transfer, "source_kind", "warehouse") == "gate":
+            transfer_gate_out_by_location[out_key] += line.quantity_pairs
+            for color, pairs in sent_colors.items():
+                transfer_gate_out_colors[out_key][color] += pairs
+        else:
+            transfer_wh_out_by_location[out_key] += line.quantity_pairs
+            for color, pairs in sent_colors.items():
+                transfer_wh_out_colors[out_key][color] += pairs
+        transfer_dates[out_key] = max(transfer_dates.get(out_key, transfer.moved_on), transfer.moved_on)
 
     movement_by_code: dict[str, int] = defaultdict(int)
     movement_by_location: dict[tuple[str, str], int] = defaultdict(int)
     movement_colors: dict[tuple[str, str], dict[str, int]] = defaultdict(lambda: defaultdict(int))
     movement_dates: dict[tuple[str, str], date] = {}
-    delivered_by_order_color: dict[str, dict[str, int]] = defaultdict(lambda: defaultdict(int))
-    movement_query = db.query(WholesaleStockMovement, CustomerOrder).join(
-        CustomerOrder, WholesaleStockMovement.order_id == CustomerOrder.id
+    delivered_by_order_color: dict[tuple[str, str], dict[str, int]] = defaultdict(lambda: defaultdict(int))
+    movement_query = (
+        db.query(WholesaleStockMovement, CustomerOrder, SupplierVoucher)
+        .outerjoin(CustomerOrder, WholesaleStockMovement.order_id == CustomerOrder.id)
+        .outerjoin(SupplierVoucherLine, WholesaleStockMovement.voucher_line_id == SupplierVoucherLine.id)
+        .outerjoin(SupplierVoucher, SupplierVoucherLine.voucher_id == SupplierVoucher.id)
     )
     movement_query = _filter_branch(movement_query, WholesaleStockMovement, branch_id)
-    for movement, order in movement_query.all():
-        code = movement.stock_code.strip()
+    for movement, order, voucher in movement_query.all():
+        code = code_for(movement.stock_code)
         if not code:
             continue
         codes.add(code)
         sources[code].add("delivery")
-        _add_ref(references[code], "order", order.order_no)
+        if order is not None:
+            _add_ref(references[code], "order", order.order_no)
+        if voucher is not None:
+            _add_ref(references[code], "voucher", voucher.voucher_no)
         occurred_on = movement.delivered_on
         last_activity[code] = max(last_activity.get(code, occurred_on), occurred_on)
         _remember_metadata(metadata, code, movement.description, movement.product_group, occurred_on, 1)
@@ -266,13 +373,16 @@ def stock_records(db: Session, branch_id: str | None) -> list[dict]:
             1,
         )
         movement_by_code[code] += max(0, movement.quantity_pairs)
+        if movement.stock_source_type != "unassigned_spot":
+            customer_delivered_by_code[code] += max(0, movement.quantity_pairs)
         if occurred_on == today:
             delivered_today_by_code[code] += max(0, movement.quantity_pairs)
         location_key = (code, movement.location)
         movement_by_location[location_key] += max(0, movement.quantity_pairs)
         for color, pairs in color_qty_pairs_by_color(movement.color_breakdown, WholesaleUnit.SET, movement.unit_conversions).items():
             movement_colors[location_key][color] += pairs
-            delivered_by_order_color[movement.order_id][color] += pairs
+            if movement.order_id is not None:
+                delivered_by_order_color[(movement.order_id, code)][color] += pairs
         movement_dates[location_key] = max(movement_dates.get(location_key, occurred_on), occurred_on)
 
     ordered_by_code: dict[str, int] = defaultdict(int)
@@ -283,7 +393,7 @@ def stock_records(db: Session, branch_id: str | None) -> list[dict]:
     ).filter(CustomerOrder.cancelled.is_(False))
     order_query = _filter_branch(order_query, CustomerOrder, branch_id)
     for line, order in order_query.all():
-        code = line.stock_code.strip()
+        code = code_for(line.stock_code)
         if not code:
             continue
         codes.add(code)
@@ -306,54 +416,135 @@ def stock_records(db: Session, branch_id: str | None) -> list[dict]:
     for code, lines in order_lines_by_code.items():
         for line, order in lines:
             allocated_by_code[code] += sum(
-                effective_allocated_color_pairs(line, delivered_by_order_color.get(order.id)).values()
+                effective_allocated_color_pairs(line, delivered_by_order_color.get((order.id, code))).values()
             )
+    for code, v_ord in voucher_ordered_by_code.items():
+        ordered_by_code[code] += v_ord
+    reserved_by_code: dict[str, int] = defaultdict(int)
+    for key, reserved in voucher_reserved.items():
+        _, code = key
+        counted_remaining = max(0, received_total[key] - voucher_customer_delivered[key])
+        reserved_by_code[code] += min(reserved, counted_remaining)
 
-    shipment_query = db.query(Shipment).filter(Shipment.voucher_no.in_(list(voucher_date))) if voucher_date else None
-    shipment_rows_by_voucher: dict[str, list[Shipment]] = defaultdict(list)
+    voucher_numbers = {number for _, number in voucher_dates}
+    shipment_query = db.query(Shipment).filter(Shipment.voucher_no.in_(voucher_numbers)) if voucher_numbers else None
+    shipment_rows_by_voucher: dict[tuple[str | None, str], list[Shipment]] = defaultdict(list)
     shipment_ids: list[str] = []
     if shipment_query is not None:
         shipment_query = _filter_branch(shipment_query, Shipment, branch_id).options(selectinload(Shipment.stops))
         shipments = shipment_query.all()
         shipment_ids = [shipment.id for shipment in shipments]
         for shipment in shipments:
-            shipment_rows_by_voucher[shipment.voucher_no].append(shipment)
-            for code in {code for code, lines in voucher_lines_by_code.items() if any(voucher_no == shipment.voucher_no for voucher_no, _, _ in lines)}:
+            voucher_key = (shipment.branch_id, shipment.voucher_no)
+            shipment_rows_by_voucher[voucher_key].append(shipment)
+            for code in codes_by_voucher.get(voucher_key, ()):
                 sources[code].add("shipment")
                 _add_ref(references[code], "shipment", shipment.shipment_no)
                 last_activity[code] = max(last_activity.get(code, shipment.sent_on), shipment.sent_on)
+
+    # Opening inventory is warehouse stock, independent of receiving/purchase history.
+    from app.wholesale.services.opening_inventory import opening_rows, legacy_group
+    for batch, row in opening_rows(db, branch_id):
+        code = code_for(row['stock_code'])
+        codes.add(code)
+        sources[code].add('opening_inventory')
+        last_activity[code] = max(last_activity.get(code, batch.opening_on), batch.opening_on)
+        _remember_metadata(metadata, code, row['description'], legacy_group(row['product_group']), batch.opening_on, 4)
+        _remember_colors(source_colors, code, {'unspecified': row['quantity_pairs']}, batch.opening_on, 4)
+        key = (code, batch.location)
+        transfer_in_by_location[key] += row['quantity_pairs']
+        transfer_in_colors[key]['unspecified'] += row['quantity_pairs']
+        transfer_by_location[key] += row['quantity_pairs']
+        transfer_dates[key] = max(transfer_dates.get(key, batch.opening_on), batch.opening_on)
 
     from app.wholesale.services.receivings_service import counts_by_stop
 
     counted_by_stop, _ = counts_by_stop(db, shipment_ids)
 
-    warehouses = warehouse_names(db)
+    if warehouses is None:
+        warehouses = warehouse_names(db)
+    locations_by_code: dict[str, set[str]] = defaultdict(set)
+    for product_code, location in set(received_by_location) | set(movement_by_location) | set(transfer_by_location):
+        locations_by_code[product_code].add(location)
     records: list[dict] = []
     for code in sorted(codes):
-        locations = sorted({
-            location
-            for product_code, location in set(received_by_location) | set(movement_by_location) | set(transfer_by_location)
-            if product_code == code
-        })
+        locations = sorted(locations_by_code.get(code, ()))
         location_rows = []
         for location in locations:
             key = (code, location)
-            on_hand = max(0, received_by_location[key] + transfer_by_location[key] - movement_by_location[key])
-            color_pairs = {
-                color: max(
+            is_legacy_wh = location.strip().lower() in warehouses
+            if is_legacy_wh:
+                warehouse_loc_pairs = max(
                     0,
-                    received_colors[key].get(color, 0)
-                    + transfer_colors[key].get(color, 0)
-                    - movement_colors[key].get(color, 0),
+                    received_by_location[key]
+                    + transfer_in_by_location[key]
+                    - transfer_gate_out_by_location[key]
+                    - transfer_wh_out_by_location[key]
+                    - movement_by_location[key],
                 )
-                for color in set(received_colors[key]) | set(transfer_colors[key]) | set(movement_colors[key])
-            }
+                gate_loc_pairs = 0
+                on_hand = warehouse_loc_pairs
+                color_pairs = {
+                    color: max(
+                        0,
+                        received_colors[key].get(color, 0)
+                        + transfer_in_colors[key].get(color, 0)
+                        - transfer_gate_out_colors[key].get(color, 0)
+                        - transfer_wh_out_colors[key].get(color, 0)
+                        - movement_colors[key].get(color, 0),
+                    )
+                    for color in set(received_colors[key])
+                    | set(transfer_in_colors[key])
+                    | set(transfer_gate_out_colors[key])
+                    | set(transfer_wh_out_colors[key])
+                    | set(movement_colors[key])
+                }
+                wh_color_pairs = color_pairs
+            else:
+                gate_loc_pairs = max(
+                    0,
+                    received_by_location[key] - transfer_gate_out_by_location[key],
+                )
+                warehouse_loc_pairs = max(
+                    0,
+                    transfer_in_by_location[key]
+                    - transfer_wh_out_by_location[key]
+                    - movement_by_location[key],
+                )
+                on_hand = gate_loc_pairs + warehouse_loc_pairs
+                all_colors = (
+                    set(received_colors[key])
+                    | set(transfer_in_colors[key])
+                    | set(transfer_gate_out_colors[key])
+                    | set(transfer_wh_out_colors[key])
+                    | set(movement_colors[key])
+                )
+                wh_color_pairs = {
+                    color: max(
+                        0,
+                        transfer_in_colors[key].get(color, 0)
+                        - transfer_wh_out_colors[key].get(color, 0)
+                        - movement_colors[key].get(color, 0),
+                    )
+                    for color in all_colors
+                }
+                color_pairs = {
+                    color: max(
+                        0,
+                        received_colors[key].get(color, 0)
+                        - transfer_gate_out_colors[key].get(color, 0),
+                    )
+                    + wh_color_pairs[color]
+                    for color in all_colors
+                }
             location_rows.append({
                 "location": location,
-                # Goods are warehouse stock only at a warehouse; a gate that is not one only counts.
-                "is_warehouse": location.strip().lower() in warehouses,
+                "warehouse_pairs": warehouse_loc_pairs,
+                "at_gate_pairs": gate_loc_pairs,
+                "is_warehouse": True if is_legacy_wh else (warehouse_loc_pairs > 0),
                 "on_hand_pairs": on_hand,
                 "colors": _color_text(color_pairs),
+                "warehouse_colors": _color_text(wh_color_pairs),
                 "last_moved_on": max(
                     activity_date
                     for activity_date in (receiving_dates.get(key), movement_dates.get(key), transfer_dates.get(key))
@@ -361,25 +552,27 @@ def stock_records(db: Session, branch_id: str | None) -> list[dict]:
                 ) if key in receiving_dates or key in movement_dates or key in transfer_dates else None,
             })
         on_hand = sum(row["on_hand_pairs"] for row in location_rows)
-        warehouse_pairs = sum(row["on_hand_pairs"] for row in location_rows if row["is_warehouse"])
-        allocated = allocated_by_code[code]
+        warehouse_pairs = sum(row["warehouse_pairs"] for row in location_rows)
+        allocated = allocated_by_code[code] + min(reserved_by_code[code], max(0, warehouse_pairs - allocated_by_code[code]))
         # Only warehouse stock can be set aside or delivered, so only it can be available.
         available = max(0, warehouse_pairs - allocated)
 
         at_supplier = 0
         in_transit = 0
-        for voucher_no, quantity, lost in voucher_lines_by_code[code]:
-            received = received_total[(voucher_no, code)]
-            still_to_come = max(0, quantity - received - lost)
+        for voucher_key, quantity, lost in voucher_lines_by_code[code]:
+            remaining = max(0, quantity - lost)
+            received = min(remaining, received_total[(voucher_key, code)])
+            received_total[(voucher_key, code)] -= received
+            still_to_come = remaining - received
             supplier_pairs, transit_pairs = _shipment_stage_pairs(
-                shipment_rows_by_voucher[voucher_no],
+                shipment_rows_by_voucher[voucher_key],
                 counted_by_stop,
                 still_to_come,
             )
             at_supplier += supplier_pairs
             in_transit += transit_pairs
 
-        owed = max(0, ordered_by_code[code] - movement_by_code[code] - customer_lost_by_code[code])
+        owed = max(0, ordered_by_code[code] - customer_delivered_by_code[code] - customer_lost_by_code[code] - voucher_customer_lost[code])
         lost = sum(lost for _, _, lost in voucher_lines_by_code[code]) + customer_lost_by_code[code]
         color_totals: dict[str, int] = defaultdict(int)
         for row in location_rows:
@@ -404,8 +597,10 @@ def stock_records(db: Session, branch_id: str | None) -> list[dict]:
         record_metadata = metadata.get(code, (0, date.min, "", ProductGroup.MAN))
         records.append({
             "stock_code": code,
-            "description": record_metadata[2],
-            "product_group": record_metadata[3].value,
+            "active": active_by_code.get(code, True),
+            "description": catalog_description.get(code) or record_metadata[2],
+            "product_group": catalog_primary_group.get(code, record_metadata[3]).value,
+            "product_groups": catalog_groups.get(code, [record_metadata[3].value]),
             "on_hand_pairs": on_hand,
             "warehouse_pairs": warehouse_pairs,
             "at_gate_pairs": on_hand - warehouse_pairs,
@@ -438,5 +633,6 @@ def stock_records(db: Session, branch_id: str | None) -> list[dict]:
             "status": status,
             "last_activity_on": last_activity.get(code),
             "has_receiving_history": code in receiving_history,
+            "recognized_stock_codes": recognized_by_canonical.get(code, [code]),
         })
     return records

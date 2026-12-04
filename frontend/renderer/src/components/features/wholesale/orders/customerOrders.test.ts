@@ -78,8 +78,8 @@ describe("orderAmount", () => {
         line({ order_line_id: "l2", stock_code: "A1002", quantity_pairs: 12, unit: "set", selling_price: 6000 }),
       ],
     });
-    // l1: 10 pairs x 1000 = 10000. l2: 12 pairs = 2 sets x 6000 = 12000.
-    expect(orderAmount(o)).toBe(22000);
+    // l1: 10 pairs x 1000 = 10000. l2: 12 pairs x 6000 = 72000. Total = 82000.
+    expect(orderAmount(o)).toBe(82000);
   });
 
   it("is 0 for a free (zero price) line", () => {

@@ -1,3 +1,5 @@
+from datetime import date
+
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
 
@@ -9,10 +11,31 @@ from app.models.user import User
 from app.services.dashboard import compute_stock_health
 from app.retail.services.branch_health import aged_stock_for_branch
 from app.retail.services.stock import latest_stock_query
+from app.services import response_cache
 from app.services.branches import list_retail_branches
 from app.retail.routers.common import require_retail_operations
 
 router = APIRouter(prefix="/api/inventory", tags=["inventory"], dependencies=[Depends(require_retail_operations)])
+
+
+def _cached_stock_health(db: Session, branch_id: str | None) -> tuple[list[dict], list[dict]]:
+    cache_key = (
+        "inventory_stock_health",
+        branch_id,
+        date.today(),
+        response_cache.import_data_version(db, branch_id),
+    )
+    return response_cache.cached(cache_key, lambda: compute_stock_health(db, branch_id))
+
+
+def _cached_aged_stock(db: Session, branch_id: str) -> tuple[list[dict], int]:
+    cache_key = (
+        "inventory_aged_stock",
+        branch_id,
+        date.today(),
+        response_cache.import_data_version(db, branch_id),
+    )
+    return response_cache.cached(cache_key, lambda: aged_stock_for_branch(db, branch_id))
 
 # Matches the other list endpoints' page size. Low/dead stock are bounded by product x
 # branch count rather than transaction volume, so this is for a consistent page size —
@@ -47,34 +70,101 @@ def _filter_and_page(
     return {"rows": page_rows, "total": total}
 
 
-@router.get("")
-def list_inventory(
+def _cached_latest_inventory(db: Session, branch_id: str | None) -> list[dict]:
+    cache_key = (
+        "inventory_latest",
+        branch_id,
+        response_cache.import_data_version(db, branch_id),
+    )
+
+    def _compute() -> list[dict]:
+        query = latest_stock_query(db, branch_id).order_by(Product.stock_code)
+        return [
+            {
+                "Branch": branch.name if branch else None,
+                "Snapshot_At": stock_level.snapshot_at.isoformat(),
+                "StockCode": product.stock_code,
+                "Description": product.description,
+                "Group": product.group_name,
+                "On_Hand_Qty": stock_level.on_hand_qty,
+                "Buying_Price": stock_level.buying_price,
+                "Selling_Price": stock_level.selling_price,
+                "Location": stock_level.location_raw,
+            }
+            for stock_level, product, branch in query.all()
+        ]
+
+    return response_cache.cached(cache_key, _compute)
+
+
+@router.get("/date-bounds")
+def inventory_date_bounds(
     branch: str | None = Query(None, description="Branch name"),
     user: User = Depends(get_current_app_user),
     db: Session = Depends(get_db),
-) -> list[dict]:
-    """Current stock: the latest snapshot per product+branch, not full import
-    history (see app/retail/services/stock.py) — this is exactly what the
-    ix_stock_levels_product_branch_snapshot index is for."""
-    query = latest_stock_query(db, user.branch_id)
-    if branch:
-        query = query.filter(Branch.name == branch)
-    query = query.order_by(Product.stock_code)
-
-    return [
-        {
-            "Branch": branch.name if branch else None,
-            "Snapshot_At": stock_level.snapshot_at.isoformat(),
-            "StockCode": product.stock_code,
-            "Description": product.description,
-            "Group": product.group_name,
-            "On_Hand_Qty": stock_level.on_hand_qty,
-            "Buying_Price": stock_level.buying_price,
-            "Selling_Price": stock_level.selling_price,
-            "Location": stock_level.location_raw,
-        }
-        for stock_level, product, branch in query.all()
+) -> dict:
+    rows = _cached_latest_inventory(db, user.branch_id)
+    dates = [
+        row["Snapshot_At"][:10]
+        for row in rows
+        if row.get("Snapshot_At") and (not branch or row["Branch"] == branch)
     ]
+    return {
+        "earliest_date": min(dates) if dates else None,
+        "latest_date": max(dates) if dates else None,
+    }
+
+
+@router.get("")
+def list_inventory(
+    search: str | None = Query(None, description="Matches stock code or description"),
+    branch: str | None = Query(None, description="Branch name"),
+    group: str | None = Query(None, description="Product group"),
+    date_from: date | None = Query(None, description="Snapshot date from (inclusive)"),
+    date_to: date | None = Query(None, description="Snapshot date to (inclusive)"),
+    page: int | None = Query(None, ge=1),
+    page_size: int = Query(PAGE_SIZE, ge=1, le=500),
+    export: bool = Query(
+        False, description="Ignore paging and return every matching row, for CSV/Excel download"
+    ),
+    user: User = Depends(get_current_app_user),
+    db: Session = Depends(get_db),
+) -> list[dict] | dict:
+    """Current stock: the latest snapshot per product+branch, cached by import version.
+
+    Preserves the historical list[dict] contract when called without `page`/`export`
+    and returns `{rows, total, facets}` when server-paged.
+    """
+    rows = _cached_latest_inventory(db, user.branch_id)
+    if page is None and not export:
+        if branch:
+            return [row for row in rows if row["Branch"] == branch]
+        return rows
+
+    group_options = sorted({row["Group"] for row in rows if row.get("Group")})
+    filtered = rows
+    if group:
+        filtered = [row for row in filtered if row.get("Group") == group]
+    if date_from or date_to:
+        from_iso = date_from.isoformat() if date_from else None
+        to_iso = date_to.isoformat() if date_to else None
+        filtered = [
+            row
+            for row in filtered
+            if (not from_iso or row["Snapshot_At"][:10] >= from_iso)
+            and (not to_iso or row["Snapshot_At"][:10] <= to_iso)
+        ]
+
+    paged = _filter_and_page(
+        filtered,
+        search=search,
+        branch=branch,
+        page=page or 1,
+        page_size=page_size,
+        export=export,
+    )
+    paged["facets"] = {"Group": group_options}
+    return paged
 
 
 @router.get("/low-stock")
@@ -93,7 +183,7 @@ def list_low_stock(
     Inventory dashboard tab shows the same figures but only its top
     LOW_STOCK_ITEMS_LIMIT; this is the "view all" page it links to. See
     compute_stock_health for the shared status/days-left computation."""
-    low_stock_items, _ = compute_stock_health(db, user.branch_id)
+    low_stock_items, _ = _cached_stock_health(db, user.branch_id)
     rows = [
         {
             "Branch": item["branch"],
@@ -131,7 +221,7 @@ def list_dead_stock(
     """Every product still on the shelf with no sale in DEAD_STOCK_WINDOW_DAYS,
     uncapped — the Inventory dashboard tab shows the same figures but only its top
     DEAD_STOCK_ITEMS_LIMIT; this is the "view all" page it links to."""
-    _, dead_stock_items = compute_stock_health(db, user.branch_id)
+    _, dead_stock_items = _cached_stock_health(db, user.branch_id)
     rows = [
         {
             "Branch": item["branch"],
@@ -194,7 +284,7 @@ def list_aged_stock(
         branches = [b for b in branches if b.id == user.branch_id]
     rows = []
     for b in branches:
-        items, _ = aged_stock_for_branch(db, b.id)
+        items, _ = _cached_aged_stock(db, b.id)
         rows.extend(
             {
                 "Branch": b.name,

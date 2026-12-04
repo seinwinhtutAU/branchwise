@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useToast } from "@renderer/lib/useToast";
 
 export interface PendingDeleteRecord<T> {
@@ -16,8 +16,8 @@ export interface ScheduleDeleteOptions<T> {
   label?: string;
   onDelete: (item: T) => Promise<void>;
   onUndo?: (item: T) => void;
-  /** What happened, for the message: "deleted" (a whole record), "removed" (a row), "cancelled". */
-  verb?: "deleted" | "removed" | "cancelled";
+  /** What happened, for the message: "deleted" (a whole record), "removed" (a row), "cancelled", "deactivated". */
+  verb?: "deleted" | "removed" | "cancelled" | "deactivated";
   delayMs?: number;
 }
 
@@ -157,10 +157,13 @@ export function useDelayedDelete<T = unknown>(
     [pendingIds],
   );
 
-  return {
-    isPending,
-    scheduleDelete,
-    cancelDelete,
-    flushAll,
-  };
+  return useMemo(
+    () => ({
+      isPending,
+      scheduleDelete,
+      cancelDelete,
+      flushAll,
+    }),
+    [isPending, scheduleDelete, cancelDelete, flushAll],
+  );
 }

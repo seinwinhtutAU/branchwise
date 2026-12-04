@@ -8,10 +8,7 @@ import {
   useState,
 } from "react";
 import { createPortal } from "react-dom";
-import {} from "@renderer/components/features/wholesale/shared/shared";
 import { formatSets } from "@renderer/components/features/wholesale/shared/units";
-import {} from "@renderer/components/features/wholesale/shared/NamedInput";
-import {} from "@renderer/components/features/wholesale/shared/PlaceInput";
 import {
   cargoRemaining,
   packagesHere,
@@ -22,6 +19,7 @@ import { ShipmentMapCard as MapCard } from "./ShipmentMapCard";
 import {
   Bubble,
   FactoryGlyph,
+  GateGlyph,
   PackageGlyph,
   PinGlyph,
   TruckGlyph,
@@ -46,9 +44,10 @@ import {
   type MapActions,
   type MapDelivery,
   type Open,
+  type RouteWarehouseNode,
 } from "./shipmentMapLayout";
 
-export type { GateCount, MapActions, MapDelivery };
+export type { GateCount, MapActions, MapDelivery, RouteWarehouseNode };
 
 /**
  * Every shipment of a voucher drawn as a route map, left to right: the supplier, then the
@@ -58,25 +57,33 @@ export type { GateCount, MapActions, MapDelivery };
  */
 export const ShipmentMap = memo(function ShipmentMap({
   supplierName,
+  isActive = true,
   shipments,
   selectedId,
   counts,
+  warehousesByStopId,
   delivery,
   actions,
   onSelect,
 }: {
   supplierName: string;
+  isActive?: boolean;
   /** The voucher's shipments; the selected one as it is on screen. */
   shipments: Shipment[];
   selectedId: string | undefined;
-  /** What each counted place has counted so far, by stop id. */
+  /** What each counted place has received so far, by stop id. */
   counts: Record<string, GateCount>;
+  /** Auto-generated warehouse nodes hanging off receiving gate stops. */
+  warehousesByStopId?: Record<string, RouteWarehouseNode[]>;
   /** What can be delivered from a gate or warehouse; without it the cards offer no delivery. */
   delivery?: MapDelivery;
   actions: MapActions;
   onSelect: (shipmentId: string) => void;
 }): React.JSX.Element {
   const [open, setOpen] = useState<Open>(null);
+  useEffect(() => {
+    if (!isActive) setOpen(null);
+  }, [isActive]);
 
   const rootRef = useRef<HTMLDivElement>(null);
   const innerRef = useRef<HTMLDivElement>(null);
@@ -124,19 +131,25 @@ export const ShipmentMap = memo(function ShipmentMap({
   }, []);
 
   const { lanes, width, height, supplierY } = useMemo(() => {
+    const whMap = warehousesByStopId ?? {};
     const layoutAll = (column: number): Lane[] => {
       const found: Lane[] = [];
       let top = 0;
       for (const shipment of shipments) {
-        const { lane } = layoutLane(shipment, top, column);
+        const { lane } = layoutLane(shipment, top, column, whMap);
         found.push(lane);
         top += lane.height;
       }
       return found;
     };
     const rightmost = (found: Lane[], column: number): number =>
-      Math.max(0, ...found.flatMap((lane) => lane.places.map((p) => p.x))) /
-      column;
+      Math.max(
+        0,
+        ...found.flatMap((lane) => [
+          ...lane.places.map((p) => p.x),
+          ...lane.warehouses.map((w) => w.x),
+        ]),
+      ) / column;
     // How many roads long the longest route is, then the road length that makes it fit.
     const steps = Math.round(
       (rightmost(layoutAll(COLUMN), COLUMN) * COLUMN - SUPPLIER_X) / COLUMN,
@@ -155,7 +168,10 @@ export const ShipmentMap = memo(function ShipmentMap({
     const top = lanes.reduce((sum, lane) => sum + lane.height, 0);
     const reach = Math.max(
       0,
-      ...lanes.flatMap((lane) => lane.places.map((p) => p.x)),
+      ...lanes.flatMap((lane) => [
+        ...lane.places.map((p) => p.x),
+        ...lane.warehouses.map((w) => w.x),
+      ]),
     );
     const supplierY =
       lanes.length === 0
@@ -167,7 +183,7 @@ export const ShipmentMap = memo(function ShipmentMap({
       height: Math.max(240, top),
       supplierY,
     };
-  }, [shipments, available]);
+  }, [shipments, available, warehousesByStopId]);
 
   const totalPackages = shipments.reduce((sum, s) => sum + s.total_packages, 0);
   const totalPairs = shipments.reduce((sum, s) => sum + shipmentPairs(s), 0);
@@ -204,12 +220,22 @@ export const ShipmentMap = memo(function ShipmentMap({
             : null;
         })()
       : null;
+  const openWarehouse =
+    open?.kind === "warehouse"
+      ? selectedLane?.warehouses.find((w) => w.node.id === open.warehouseId)
+      : undefined;
   const cardAnchor = openPlace
     ? { x: openPlace.x, y: openPlace.y }
-    : carrierAnchor;
+    : openWarehouse
+      ? { x: openWarehouse.x, y: openWarehouse.y }
+      : carrierAnchor;
 
   return (
-    <div ref={rootRef} className="overflow-x-auto">
+    <div ref={rootRef} className="space-y-2">
+      <div className="rounded-lg border border-border/70 bg-bg-subtle/40 px-3 py-1.5 text-xs text-text-muted">
+        <span>Click any carrier or stop node on the route to edit, split, or add stops.</span>
+      </div>
+      <div className="overflow-x-auto">
       <div
         ref={innerRef}
         className="relative"
@@ -239,7 +265,7 @@ export const ShipmentMap = memo(function ShipmentMap({
                   const y = road.to.y;
                   const reached = road.link
                     ? road.link.packages_sent > 0
-                    : stop.packages_received > 0 || !!counts[stop.stop_id];
+                    : stop.packages_received > 0 || (counts[stop.stop_id]?.receivedPairs ?? 0) > 0;
                   const d = roadPath(x1, y1, x2, y);
                   return (
                     <g key={road.id}>
@@ -306,6 +332,20 @@ export const ShipmentMap = memo(function ShipmentMap({
                   return (
                     <g
                       key={`carrier-${road.id}`}
+                      role="button"
+                      tabIndex={0}
+                      className="cursor-pointer outline-none focus:outline-none focus-visible:outline-none"
+                      aria-label={`${name || "Add carrier"}, ${sentOnRoad} packages sent`}
+                      onKeyDown={(event) => {
+                        if (event.key !== "Enter" && event.key !== " ") return;
+                        event.preventDefault();
+                        event.stopPropagation();
+                        if (!selected) onSelect(shipment.shipment_id);
+                        else setOpen((now) =>
+                          now?.kind === "carrier" && now.stopId === stop.stop_id && now.fromId === link?.from_stop_id
+                            ? null : { kind: "carrier", stopId: stop.stop_id, fromId: link?.from_stop_id },
+                        );
+                      }}
                       onClick={(event) => {
                         event.stopPropagation();
                         if (!selected) onSelect(shipment.shipment_id);
@@ -390,24 +430,63 @@ export const ShipmentMap = memo(function ShipmentMap({
                   );
                 })}
 
+                {/* Connecting lines from Receiving Gates to Warehouses (drawn underneath gate & warehouse icons). */}
+                {lane.warehouses.map((w) => {
+                  const d = roadPath(w.fromX + RADIUS, w.fromY, w.x - RADIUS, w.y);
+                  const whColor = "var(--color-journey-final)";
+                  return (
+                    <g key={`wh-road-${w.node.id}`} pointerEvents="none">
+                      <path
+                        d={d}
+                        fill="none"
+                        stroke="var(--color-border)"
+                        strokeWidth={10}
+                        strokeLinecap="round"
+                        opacity={0.7}
+                      />
+                      <path
+                        d={d}
+                        fill="none"
+                        stroke={whColor}
+                        strokeWidth={4}
+                        strokeLinecap="round"
+                      />
+                    </g>
+                  );
+                })}
+
                 {/* The places. */}
                 {lane.places.map(({ stop, x, y }) => {
                   const here = packagesHere(shipment, stop);
                   const count = counts[stop.stop_id];
-                  const reached = stop.packages_received > 0 || !!count;
+                  const receivedPairs = count?.receivedPairs ?? 0;
+                  const reached = stop.packages_received > 0 || receivedPairs > 0;
                   const isOpen =
                     open?.kind === "place" && open.stopId === stop.stop_id;
                   const color = stop.is_gate
                     ? "var(--color-journey-final)"
                     : "var(--color-journey-stop)";
-                  const bubble = count
-                    ? `Counted ${count.counted} of ${count.total}`
-                    : reached
-                      ? `Arrived ${stop.packages_received}`
-                      : "Not yet";
+                  const bubble =
+                    stop.is_gate && receivedPairs > 0
+                      ? `Received ${formatSets(receivedPairs, count?.unitConversions)}`
+                      : reached
+                        ? `Arrived ${stop.packages_received}`
+                        : "Not yet";
                   return (
                     <g
                       key={`place-${stop.stop_id}`}
+                      role="button"
+                      tabIndex={0}
+                      className="cursor-pointer outline-none focus:outline-none focus-visible:outline-none"
+                      aria-label={`${stop.stop_name}, ${bubble}`}
+                      onKeyDown={(event) => {
+                        if (event.key !== "Enter" && event.key !== " ") return;
+                        event.preventDefault();
+                        event.stopPropagation();
+                        if (!selected) onSelect(shipment.shipment_id);
+                        else setOpen((now) => now?.kind === "place" && now.stopId === stop.stop_id
+                          ? null : { kind: "place", stopId: stop.stop_id });
+                      }}
                       onClick={(event) => {
                         event.stopPropagation();
                         if (!selected) onSelect(shipment.shipment_id);
@@ -454,10 +533,7 @@ export const ShipmentMap = memo(function ShipmentMap({
                       )}
                       <g transform={`translate(${x} ${y}) scale(0.8)`}>
                         {stop.is_gate ? (
-                          <WarehouseGlyph
-                            color={reached ? "#fff" : color}
-                            door={reached ? color : "var(--color-bg-base)"}
-                          />
+                          <GateGlyph color={reached ? "#fff" : color} />
                         ) : (
                           <PinGlyph color={color} />
                         )}
@@ -531,6 +607,95 @@ export const ShipmentMap = memo(function ShipmentMap({
                     </g>
                   );
                 })}
+
+                {/* Auto-generated Warehouse nodes after Receiving Gates (from Gate -> Warehouse transfers). */}
+                {lane.warehouses.map((w) => {
+                  const isOpen =
+                    open?.kind === "warehouse" && open.warehouseId === w.node.id;
+                  const whColor = "var(--color-journey-final)";
+                  const whBubble = `In warehouse ${formatSets(w.node.quantityPairs)}`;
+                  return (
+                    <g
+                      key={w.node.id}
+                      role="button"
+                      tabIndex={0}
+                      className="cursor-pointer outline-none focus:outline-none focus-visible:outline-none"
+                      aria-label={`${w.node.location}, ${whBubble}`}
+                      onKeyDown={(event) => {
+                        if (event.key !== "Enter" && event.key !== " ") return;
+                        event.preventDefault();
+                        event.stopPropagation();
+                        if (!selected) onSelect(shipment.shipment_id);
+                        else
+                          setOpen((now) =>
+                            now?.kind === "warehouse" && now.warehouseId === w.node.id
+                              ? null
+                              : { kind: "warehouse", warehouseId: w.node.id },
+                          );
+                      }}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        if (!selected) onSelect(shipment.shipment_id);
+                        else
+                          setOpen((now) =>
+                            now?.kind === "warehouse" && now.warehouseId === w.node.id
+                              ? null
+                              : { kind: "warehouse", warehouseId: w.node.id },
+                          );
+                      }}
+                    >
+                      {isOpen && (
+                        <circle
+                          cx={w.x}
+                          cy={w.y}
+                          r={RADIUS + 7}
+                          fill="none"
+                          stroke={whColor}
+                          strokeWidth={2}
+                          strokeDasharray="3 4"
+                        />
+                      )}
+                      <circle
+                        cx={w.x}
+                        cy={w.y}
+                        r={RADIUS}
+                        fill={whColor}
+                        stroke={whColor}
+                        strokeWidth={2.5}
+                      />
+                      <g transform={`translate(${w.x} ${w.y}) scale(0.8)`}>
+                        <WarehouseGlyph color="#fff" door={whColor} />
+                      </g>
+                      <Bubble
+                        x={w.x}
+                        y={w.y - RADIUS - 17}
+                        text={whBubble}
+                        fill="var(--color-journey-final-soft)"
+                        stroke={whColor}
+                        color="var(--color-text-primary)"
+                      />
+                      <text
+                        x={w.x}
+                        y={w.y + RADIUS + 16}
+                        textAnchor="middle"
+                        fontSize={11}
+                        fontWeight={600}
+                        fill="var(--color-text-primary)"
+                      >
+                        {shorten(w.node.location)}
+                      </text>
+                      <text
+                        x={w.x}
+                        y={w.y + RADIUS + 29}
+                        textAnchor="middle"
+                        fontSize={10}
+                        fill="var(--color-text-muted)"
+                      >
+                        Warehouse
+                      </text>
+                    </g>
+                  );
+                })}
               </g>
             );
           })}
@@ -590,18 +755,31 @@ export const ShipmentMap = memo(function ShipmentMap({
 
         {cardAnchor &&
           selectedLane &&
-          (openPlace || openCarrier) &&
+          (openPlace || openCarrier || openWarehouse) &&
           createPortal(
             <MapCard
               origin={innerRef.current?.getBoundingClientRect() ?? null}
-              key={open ? `${open.kind}-${open.stopId}` : "card"}
+              key={
+                open
+                  ? open.kind === "warehouse"
+                    ? `warehouse-${open.warehouseId}`
+                    : `${open.kind}-${open.stopId}`
+                  : "card"
+              }
               anchorX={cardAnchor.x}
               anchorTop={cardAnchor.y}
               anchorRadius={open?.kind === "carrier" ? CARRIER_R : RADIUS}
               shipment={selectedLane.shipment}
               stop={openPlace?.stop ?? openCarrier?.stop}
+              warehouseNode={openWarehouse?.node}
               fromId={open?.kind === "carrier" ? open.fromId : undefined}
-              mode={open?.kind === "carrier" ? "carrier" : "place"}
+              mode={
+                open?.kind === "warehouse"
+                  ? "warehouse"
+                  : open?.kind === "carrier"
+                    ? "carrier"
+                    : "place"
+              }
               count={openPlace ? counts[openPlace.stop.stop_id] : undefined}
               actions={actions}
               delivery={delivery}
@@ -609,6 +787,7 @@ export const ShipmentMap = memo(function ShipmentMap({
             />,
             document.body,
           )}
+      </div>
       </div>
     </div>
   );

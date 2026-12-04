@@ -1,5 +1,5 @@
 import { useExplainScreen } from "@renderer/components/features/explain/explainContext";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { NamedInput } from "../shared/NamedInput";
 import { PlaceInput } from "../shared/PlaceInput";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -8,37 +8,24 @@ import { useAppSettings } from "@renderer/lib/appSettings";
 import { fetchJson } from "@renderer/lib/queryClient";
 import { useToast } from "@renderer/lib/useToast";
 import { Button } from "@renderer/components/ui/Button";
+import { ConfirmDialog } from "@renderer/components/ui/ConfirmDialog";
 import { Field } from "@renderer/components/ui/Field";
 import { Input } from "@renderer/components/ui/Input";
 import { WorkPage } from "@renderer/components/features/wholesale/shared/WorkPage";
 import { useDraft } from "@renderer/components/features/wholesale/shared/useDraft";
-import { ChipsWithTotal } from "@renderer/components/features/wholesale/shared/ChipsWithTotal";
 import { PlusIcon } from "@renderer/components/ui/icons";
 import {
-  TableContainer,
-  Tbody,
-  Td,
-  Th,
-  Thead,
-  Tr,
-} from "@renderer/components/ui/Table";
-import {
-  CUSTOMER_ORDERS_URL,
-  WHOLESALE_STOCK_URL,
-  ordersFromWire,
-  stockRecordsFromWire,
-  type CustomerOrderWire,
-  type StockRecordWire,
-} from "@renderer/components/features/wholesale/shared/api";
-import { serializeColorPairs } from "@renderer/components/features/wholesale/inventory/stock";
-import {
   WHOLESALE_QUERY_KEYS,
-  invalidateWholesale,
+  invalidateWholesaleVouchers,
 } from "@renderer/components/features/wholesale/shared/queryKeys";
-import { productOf } from "@renderer/components/features/wholesale/masterData/masterData";
+import {
+  addToList,
+  productOf,
+  canonicalStockCode,
+  useNameList,
+} from "@renderer/components/features/wholesale/masterData/masterData";
 import {
   Panel,
-  ReviewFact,
   StepBar,
 } from "@renderer/components/features/wholesale/shared/ui";
 import {
@@ -48,19 +35,14 @@ import {
 import {
   PAIRS_PER,
   pricedAmount,
-  unitName,
   type Unit,
 } from "@renderer/components/features/wholesale/shared/units";
 import {
   colorQtyProblem,
-  duplicateStockCodeProblem,
-  formatDate,
   formatKyat,
   todayIso,
 } from "@renderer/components/features/wholesale/shared/shared";
-import { GROUP_LABELS } from "@renderer/components/features/wholesale/shared/products";
-import { EMPTY_LINE, nextVoucherNo, sets, type DraftLine } from "./types";
-import { formatBaht, lineBahtTotal, voucherBaht } from "../shared/baht";
+import { EMPTY_LINE, sets, type DraftLine } from "./types";
 import {
   mergeColorQty,
   draftPairs,
@@ -68,27 +50,27 @@ import {
   voucherLineToDraft,
 } from "./voucherOrderUtils";
 import { VoucherLinesTable } from "./VoucherLinesTable";
+import { VoucherPhotosButton } from "./VoucherPhotosButton";
+import { ProductPhotoViewerModal } from "../shared/ProductPhotoViewerModal";
 import {
   SUPPLIER_VOUCHERS_URL,
   createSupplierVoucher,
-  vouchersFromWire,
+  uploadVoucherPhoto,
   type NewSupplierVoucherInput,
 } from "./supplierVouchersApi";
 import {
   discountAmount,
   type DiscountKind,
-  type SupplierVoucher,
 } from "./supplierVouchers";
-import { whatToBuy } from "./whatToBuy";
 import { newStop } from "../delivery/shipments";
 import { createShipment } from "../delivery/shipmentsApi";
 
-const STEPS = ["Supplier and carrier", "Products", "Review and confirm"];
 const draftKey = (userId: string): string =>
   `wholesale.newPurchase.v1:${userId}`;
 
 export interface NewPurchasePrefill {
   supplier?: string;
+  customer?: string;
   stockCode?: string;
   quantity?: number;
   lines?: unknown[];
@@ -97,11 +79,13 @@ export interface NewPurchasePrefill {
 interface PurchaseDraft {
   step: number;
   supplier: string;
+  defaultCustomer?: string;
   date: string;
   cargo: string;
   packages: string;
   lines: DraftLine[];
   gate: string;
+  note?: string;
   discountKind?: DiscountKind;
   discountValue?: string;
   discountRate?: string;
@@ -133,6 +117,10 @@ function makeLine(raw: unknown): DraftLine {
         quantity_pairs: number;
       }[])
     : undefined;
+  const rawDisplayCode =
+    typeof line.display_stock_code === "string" && line.display_stock_code.trim()
+      ? line.display_stock_code.trim().toUpperCase()
+      : "";
   return {
     ...EMPTY_LINE,
     for_order_lines:
@@ -141,7 +129,9 @@ function makeLine(raw: unknown): DraftLine {
         : orderLineId && remaining > 0
           ? [{ order_line_id: orderLineId, quantity_pairs: remaining }]
           : undefined,
-    stock_code: code,
+    stock_code: product?.stock_code ?? code,
+    display_stock_code:
+      rawDisplayCode || code.trim().toUpperCase() || (product?.stock_code ?? code),
     description:
       typeof line.description === "string"
         ? line.description
@@ -152,15 +142,30 @@ function makeLine(raw: unknown): DraftLine {
       line.product_group === "other"
         ? line.product_group
         : (product?.product_group ?? "man"),
+    inventory_groups:
+      Array.isArray(line.inventory_groups) && line.inventory_groups.length
+        ? (line.inventory_groups as string[])
+        : product?.product_groups?.length
+          ? product.product_groups
+          : product && product.product_group !== "other"
+            ? [product.product_group]
+            : [],
     color_breakdown: colorBreakdown,
     unit,
     unit_conversions: product?.default_unit_conversions ?? PAIRS_PER,
     buying_price:
-      typeof line.buying_price === "string" ? line.buying_price : "",
+      typeof line.buying_price === "number"
+        ? String(line.buying_price)
+        : typeof line.buying_price === "string"
+          ? line.buying_price
+          : product?.default_buying_price
+            ? String(product.default_buying_price)
+            : "",
   };
 }
 
-function initialDraft(prefill?: NewPurchasePrefill): PurchaseDraft {
+// eslint-disable-next-line react-refresh/only-export-components
+export function initialDraft(prefill?: NewPurchasePrefill): PurchaseDraft {
   const imported: DraftLine[] = [];
   for (const raw of prefill?.lines ?? []) {
     const line = makeLine(raw);
@@ -185,6 +190,7 @@ function initialDraft(prefill?: NewPurchasePrefill): PurchaseDraft {
     imported.push(
       makeLine({
         stock_code: prefill.stockCode,
+        display_stock_code: prefill.stockCode,
         quantity: prefill.quantity ?? 0,
         unit: "pair",
       }),
@@ -192,11 +198,15 @@ function initialDraft(prefill?: NewPurchasePrefill): PurchaseDraft {
   return {
     step: 0,
     supplier: prefill?.supplier ?? "",
+    defaultCustomer: prefill?.customer ?? "",
     date: todayIso(),
     cargo: "",
     packages: "",
-    lines: imported.length ? imported : [{ ...EMPTY_LINE }],
+    lines: imported.length
+      ? imported
+      : [{ ...EMPTY_LINE, customer_name: prefill?.customer ?? "" }],
     gate: "",
+    note: "",
     discountKind: "none",
     discountValue: "",
     discountRate: "",
@@ -207,10 +217,12 @@ export function NewPurchasePage({
   session,
   onBack,
   prefill,
+  onUnsavedChange,
 }: {
   session: Session;
   onBack: () => void;
   prefill?: NewPurchasePrefill;
+  onUnsavedChange?: (dirty: boolean) => void;
 }): React.JSX.Element {
   // Takes part in explain mode; the form for a new supplier voucher.
   useExplainScreen({
@@ -224,57 +236,79 @@ export function NewPurchasePage({
   const { settings } = useAppSettings(session);
   const todayRate = Number(settings?.today_exchange_rates?.THB) || 0;
   const [draft, setDraft, clearDraft] = useDraft<PurchaseDraft>(
-    draftKey(session.user.id),
+    draftKey(session.wholesaleBranchId ? `${session.user.id}:${session.wholesaleBranchId}` : session.user.id),
     initialDraft(prefill),
   );
-  const [step, setStep] = useState(draft.step);
-  // Opened from a supplier's own page: that supplier wins over a half-finished draft.
-  const [supplier, setSupplier] = useState(prefill?.supplier || draft.supplier);
-  const [date, setDate] = useState(draft.date);
-  const [cargo, setCargo] = useState(draft.cargo ?? "");
-  const [packages, setPackages] = useState(draft.packages ?? "");
-  const [lines, setLines] = useState(draft.lines);
-  const [gate, setGate] = useState(draft.gate);
-  const [discountKind, setDiscountKind] = useState<DiscountKind>(
-    draft.discountKind ?? "none",
+  // When explicitly opening with prefilled content (from "What to buy" or a specific product/supplier),
+  // the prefill must take precedence over any stale half-finished draft.
+  const hasPrefillLines = Boolean(prefill?.lines && prefill.lines.length > 0);
+  const hasPrefillStock = Boolean(prefill?.stockCode);
+  const hasDifferentSupplier = Boolean(
+    prefill?.supplier && draft.supplier && prefill.supplier !== draft.supplier,
   );
-  const [discountValue, setDiscountValue] = useState(draft.discountValue ?? "");
-  const [discountRate, setDiscountRate] = useState(draft.discountRate ?? "");
+  const shouldUsePrefill =
+    hasPrefillLines || hasPrefillStock || hasDifferentSupplier;
+
+  const base = shouldUsePrefill ? initialDraft(prefill) : draft;
+
+  const [step, setStep] = useState(base.step);
+  // Opened with prefill (e.g. from What to buy or a supplier's own page): prefill wins over stale draft.
+  const [supplier, setSupplier] = useState(
+    shouldUsePrefill
+      ? base.supplier
+      : (prefill?.supplier || draft.supplier),
+  );
+  const [defaultCustomer] = useState(
+    prefill?.customer || base.defaultCustomer || "",
+  );
+  const [date, setDate] = useState(base.date);
+  const [cargo, setCargo] = useState(base.cargo ?? "");
+  const [packages, setPackages] = useState(base.packages ?? "");
+  const [lines, setLines] = useState(base.lines);
+  const [gate, setGate] = useState(base.gate);
+  const [note, setNote] = useState(base.note ?? "");
+  const [discountKind, setDiscountKind] = useState<DiscountKind>(
+    base.discountKind ?? "none",
+  );
+  const [discountValue, setDiscountValue] = useState(base.discountValue ?? "");
+  const [discountRate, setDiscountRate] = useState(base.discountRate ?? "");
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [isDirty, setIsDirty] = useState(false);
   const [addRowTick, setAddRowTick] = useState(0);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [photosModalOpen, setPhotosModalOpen] = useState(false);
+  const [stagedPhotos, setStagedPhotos] = useState<
+    { file: File; previewUrl: string }[]
+  >([]);
+  const stagedPhotosRef = useRef(stagedPhotos);
+  stagedPhotosRef.current = stagedPhotos;
+  useEffect(() => {
+    return () => {
+      stagedPhotosRef.current.forEach((p) => URL.revokeObjectURL(p.previewUrl));
+    };
+  }, []);
+  const suppliers = useNameList("suppliers");
+  const dismissedSupplierRef = useRef<Set<string>>(new Set());
+  const [pendingNewSupplier, setPendingNewSupplier] = useState<string | null>(
+    null,
+  );
+  const [addingSupplier, setAddingSupplier] = useState(false);
 
-  const vouchersQuery = useQuery({
-    queryKey: WHOLESALE_QUERY_KEYS.vouchers,
+  useEffect(() => {
+    onUnsavedChange?.(isDirty || isSubmitting);
+    return () => onUnsavedChange?.(false);
+  }, [isDirty, isSubmitting, onUnsavedChange]);
+
+  const nextNoQuery = useQuery({
+    queryKey: [...WHOLESALE_QUERY_KEYS.vouchers, "next-no"],
     queryFn: () =>
-      fetchJson<SupplierVoucher[]>(
-        `${SUPPLIER_VOUCHERS_URL}?page_size=2000`,
+      fetchJson<{ voucher_no: string }>(
+        `${SUPPLIER_VOUCHERS_URL}/next-no`,
         session,
       ),
-    select: vouchersFromWire,
+    staleTime: 0,
   });
-  const vouchers = vouchersQuery.data ?? [];
-  // What customers are waiting for, to fill the table from (see "What to buy").
-  const waitingOrdersQuery = useQuery({
-    queryKey: WHOLESALE_QUERY_KEYS.orders,
-    queryFn: () =>
-      fetchJson<CustomerOrderWire[]>(
-        `${CUSTOMER_ORDERS_URL}?page_size=2000`,
-        session,
-      ),
-    select: ordersFromWire,
-  });
-  const stockQuery = useQuery({
-    queryKey: WHOLESALE_QUERY_KEYS.stock,
-    queryFn: () =>
-      fetchJson<StockRecordWire[]>(
-        `${WHOLESALE_STOCK_URL}?page_size=2000`,
-        session,
-      ),
-    select: stockRecordsFromWire,
-  });
-  const voucherNo = vouchersQuery.data ? nextVoucherNo(vouchers) : "Loading…";
+  const voucherNo = nextNoQuery.data?.voucher_no ?? "Loading…";
   const filledLines = useMemo(
     () => lines.filter((line) => line.stock_code.trim()),
     [lines],
@@ -300,12 +334,6 @@ export function NewPurchasePage({
   );
   const discountTyped = Number(discountValue) || 0;
   const discountRateTyped = Number(discountRate) || 0;
-  const reviewLines = filledLines.map(draftToVoucherLine);
-  const bahtBefore = voucherBaht(reviewLines);
-  const bahtAfter = voucherBaht(reviewLines, {
-    kind: discountKind,
-    value: discountTyped,
-  });
   const discount = discountAmount(
     discountKind,
     discountTyped,
@@ -318,11 +346,13 @@ export function NewPurchasePage({
     setDraft({
       step,
       supplier,
+      defaultCustomer,
       date,
       cargo,
       packages,
       lines,
       gate,
+      note,
       discountKind,
       discountValue,
       discountRate,
@@ -330,59 +360,18 @@ export function NewPurchasePage({
   }, [
     cargo,
     date,
+    defaultCustomer,
     discountKind,
     discountRate,
     discountValue,
     gate,
     lines,
+    note,
     packages,
     setDraft,
     step,
     supplier,
   ]);
-
-  // Adds a row for every product customers are waiting for from this supplier (less stock and
-  // what is already on its way) that the table does not have yet.
-  function addWaitingProducts(): void {
-    const rows = whatToBuy(
-      {
-        orders: waitingOrdersQuery.data ?? [],
-        vouchers,
-        stock: stockQuery.data ?? [],
-      },
-      supplier.trim(),
-    );
-    const have = new Set(
-      lines.map((line) => line.stock_code.trim().toLowerCase()),
-    );
-    const fresh = rows.filter(
-      (row) => !have.has(row.stock_code.trim().toLowerCase()),
-    );
-    if (fresh.length === 0) {
-      toast(
-        "info",
-        rows.length === 0
-          ? "Nothing to buy from this supplier for waiting customers."
-          : "Everything customers are waiting for is already in the table.",
-      );
-      return;
-    }
-    const added = fresh.map((row) =>
-      makeLine({
-        stock_code: row.stock_code,
-        description: row.description,
-        product_group: row.product_group,
-        color_breakdown: serializeColorPairs(row.to_buy, 6),
-        unit: "set",
-        for_order_lines: row.for_order_lines,
-      }),
-    );
-    setLines((current) => [
-      ...current.filter((line) => line.stock_code.trim() !== ""),
-      ...added,
-    ]);
-    setIsDirty(true);
-  }
 
   // Cargo or a package count means the slip is already here.
   const packageCount = parseInt(packages, 10) || 0;
@@ -398,10 +387,15 @@ export function NewPurchasePage({
     }
     if (target >= 2) {
       if (!filledLines.length) next.lines = "Add at least one product.";
-      const duplicate = filledLines
-        .map((_, index) => duplicateStockCodeProblem(filledLines, index))
-        .find((problem): problem is string => Boolean(problem));
-      if (duplicate) next.lines = duplicate;
+      const seenLineKeys = new Set<string>();
+      for (const line of filledLines) {
+        const key = `${canonicalStockCode(line.stock_code).toLowerCase()}::${(line.customer_name ?? "").trim().toLowerCase()}`;
+        if (seenLineKeys.has(key)) {
+          next.lines = "Each stock code can only appear once per customer on a voucher.";
+          break;
+        }
+        seenLineKeys.add(key);
+      }
       filledLines.forEach((line, index) => {
         if (!line.stock_code.trim())
           next[`stock.${index}`] = "Choose a stock code.";
@@ -415,6 +409,7 @@ export function NewPurchasePage({
             "Enter valid color quantities, such as black10s or pink2p.";
         if (
           isForeignCurrency(line.currency_code) &&
+          line.original_buying_price.trim() !== "" &&
           (!Number(line.original_buying_price) || !Number(line.exchange_rate))
         )
           next[`price.${index}`] =
@@ -431,8 +426,12 @@ export function NewPurchasePage({
     return {
       voucher_line_id: `draft-${index}`,
       stock_code: line.stock_code.trim(),
+      display_stock_code: (line.display_stock_code || line.stock_code).trim().toUpperCase(),
       description: line.description.trim(),
       product_group: line.product_group,
+      inventory_groups: line.inventory_groups?.length
+        ? line.inventory_groups
+        : [line.product_group],
       color_breakdown: line.color_breakdown.trim(),
       unit: line.unit,
       unit_conversions: line.unit_conversions,
@@ -445,6 +444,19 @@ export function NewPurchasePage({
         : null,
       exchange_rate: isForeignCurrency(line.currency_code)
         ? Number(line.exchange_rate) || 0
+        : null,
+      customer_name: (line.customer_name ?? "").trim(),
+      selling_currency_code: line.selling_currency_code || DEFAULT_CURRENCY,
+      selling_price: Number(line.selling_price) || 0,
+      original_selling_price: isForeignCurrency(
+        line.selling_currency_code || DEFAULT_CURRENCY,
+      )
+        ? Number(line.original_selling_price) || 0
+        : null,
+      selling_exchange_rate: isForeignCurrency(
+        line.selling_currency_code || DEFAULT_CURRENCY,
+      )
+        ? Number(line.selling_exchange_rate) || 0
         : null,
       // Never link more than the voucher line ends up holding.
       for_order_lines: (() => {
@@ -477,6 +489,7 @@ export function NewPurchasePage({
         receiving_gate: gate.trim(),
         carrier_name: cargo.trim(),
         total_packages: packageCount,
+        note: note.trim() || undefined,
         discount_kind: discountTyped > 0 ? discountKind : "none",
         discount_value: discountTyped,
         discount_exchange_rate:
@@ -487,6 +500,7 @@ export function NewPurchasePage({
       };
       const voucher = await createSupplierVoucher(session, input);
       clearDraft();
+      onUnsavedChange?.(false);
       let followUpWarning = "";
       try {
         // The supplier's shipment (carrier, packages) usually comes after the voucher, so by
@@ -509,21 +523,18 @@ export function NewPurchasePage({
             ],
           });
         }
+        for (const item of stagedPhotos) {
+          await uploadVoucherPhoto(session, voucher.voucher_id, item.file);
+        }
+        stagedPhotos.forEach((p) => URL.revokeObjectURL(p.previewUrl));
+        setStagedPhotos([]);
       } catch (error) {
         followUpWarning =
           error instanceof Error
             ? error.message
-            : "The shipment could not be added.";
+            : "Some follow-up items could not be saved.";
       }
-      void invalidateWholesale(queryClient, [
-        "vouchers",
-        "shipments",
-        "receivings",
-        "stock",
-        "inventory",
-        "finance",
-        "monitoring",
-      ]).catch((error) =>
+      void invalidateWholesaleVouchers(queryClient).catch((error) =>
         console.warn("Purchase query refresh failed:", error),
       );
       toast(
@@ -545,36 +556,61 @@ export function NewPurchasePage({
     }
   }
 
-  const cancelAction = (): void => {
-    if (step > 0) setStep(step - 1);
-    else onBack();
-  };
+  const currentStep = Math.min(2, Math.max(0, step));
+
   const primaryAction = (): void => {
-    if (step < 2) {
-      if (validate(step + 1)) setStep(step + 1);
-    } else void createPurchase();
+    if (currentStep === 0) {
+      if (validate(1)) setStep(1);
+      return;
+    }
+    if (currentStep === 1) {
+      if (validate(2)) setStep(2);
+      return;
+    }
+    if (!validate(2)) return;
+    const trimmed = supplier.trim();
+    const isKnown = suppliers.some(
+      (s) => s.toLowerCase() === trimmed.toLowerCase(),
+    );
+    if (
+      trimmed &&
+      !isKnown &&
+      !dismissedSupplierRef.current.has(trimmed.toLowerCase())
+    ) {
+      setPendingNewSupplier(trimmed);
+      return;
+    }
+    void createPurchase();
   };
-  const handleEnter = (): void => primaryAction();
+  const handleEnter = (): void => {
+    if (currentStep < 2) primaryAction();
+    else primaryAction();
+  };
   const result = `${isDirty ? "Draft saved" : "Draft"} · ${voucherNo} · ${sets(totalPairs)} · ${formatKyat(totalAmount)}`;
 
   return (
     <WorkPage
       title="New supplier voucher"
-      subtitle="Record a voucher from a supplier. The shipment, counting and payments come later."
       badge={
         <span className="rounded border border-brand/20 bg-brand-subtle px-2 py-0.5 font-mono text-xs font-semibold text-brand">
           {voucherNo}
         </span>
       }
       onBack={onBack}
-      onCancel={cancelAction}
-      cancelLabel={step ? "Back" : "Cancel"}
+      onCancel={currentStep === 0 ? onBack : () => setStep(currentStep - 1)}
+      cancelLabel={currentStep === 0 ? "Cancel" : "Back"}
       cancelDisabled={isSubmitting}
-      primaryLabel={step < 2 ? "Next" : "Save voucher"}
+      primaryLabel={
+        currentStep === 0
+          ? "Next: Products"
+          : currentStep === 1
+            ? "Next: Review"
+            : "Save voucher"
+      }
       onPrimary={primaryAction}
       onEnter={handleEnter}
       primaryLoading={isSubmitting}
-      primaryDisabled={step === 2 && vouchersQuery.isLoading}
+      primaryDisabled={nextNoQuery.isLoading}
       headerActions={
         isDirty ? (
           <Button
@@ -593,69 +629,69 @@ export function NewPurchasePage({
       }
       result={result}
     >
-      <Panel className="rounded-xl border-border-strong/60 shadow-sm">
-        <div className="border-b border-border bg-bg-subtle px-4 py-2 sm:px-5">
-          <StepBar steps={STEPS} step={step} presentation="bar" />
-        </div>
-        {
-          <>
-            {step === 0 && (
-              <section className="space-y-3 p-4 sm:p-5">
-                <div>
-                  <h3 className="text-sm font-semibold text-text-primary">
-                    1. Supplier and carrier
-                  </h3>
-                  <p className="mt-1 text-xs text-text-muted">
-                    Choose the supplier and say where the goods are expected to
-                    arrive. The carrier and the number of packages come with the
-                    supplier's shipment, later.
-                  </p>
-                </div>
-                <div className="grid gap-x-5 gap-y-3 sm:grid-cols-2">
-                  <Field
-                    label="Voucher date"
-                    htmlFor="purchase-date"
-                    required
-                    error={errors.date}
-                    labelClassName="text-sm"
-                  >
-                    <Input
-                      id="purchase-date"
-                      type="date"
-                      value={date}
-                      className="bg-bg-subtle focus:bg-bg-base"
-                      onChange={(e) => {
-                        setDate(e.target.value);
-                        setIsDirty(true);
-                      }}
-                    />
-                  </Field>
-                  <NamedInput
-                    list="suppliers"
-                    noun="supplier"
-                    label="Supplier"
-                    placeholder="Choose or type a supplier"
-                    value={supplier}
+      <div className="space-y-4">
+        <StepBar
+          steps={["Supplier", "Products", "Review"]}
+          step={currentStep}
+          presentation="bar"
+          onStepClick={(idx) => setStep(idx)}
+        />
+        <Panel className="rounded-xl border-border-strong/60 shadow-sm">
+          {currentStep === 0 && (
+            <section className="space-y-4 p-4 sm:p-5">
+              <div className="grid gap-x-4 gap-y-3 sm:grid-cols-2">
+                <Field
+                  label="Voucher date"
+                  htmlFor="purchase-date"
+                  required
+                  error={errors.date}
+                  labelClassName="text-sm"
+                >
+                  <Input
+                    id="purchase-date"
+                    type="date"
+                    value={date}
                     className="bg-bg-subtle focus:bg-bg-base"
-                    labelClassName="text-sm"
-                    required
-                    error={errors.supplier}
-                    onChange={(value) => {
-                      setSupplier(value);
+                    onChange={(e) => {
+                      setDate(e.target.value);
                       setIsDirty(true);
                     }}
                   />
-                  <PlaceInput
-                    label="Receiving gate"
-                    placeholder="Choose or type a gate"
-                    value={gate}
-                    className="bg-bg-subtle focus:bg-bg-base"
-                    labelClassName="text-sm"
-                    onChange={(value) => {
-                      setGate(value);
-                      setIsDirty(true);
-                    }}
-                  />
+                </Field>
+                <NamedInput
+                  list="suppliers"
+                  noun="supplier"
+                  label="Supplier"
+                  placeholder="Choose or type a supplier"
+                  value={supplier}
+                  className="bg-bg-subtle focus:bg-bg-base"
+                  labelClassName="text-sm"
+                  required
+                  error={errors.supplier}
+                  onDismissed={(s) =>
+                    dismissedSupplierRef.current.add(s.toLowerCase())
+                  }
+                  onChange={(value) => {
+                    setSupplier(value);
+                    setIsDirty(true);
+                  }}
+                />
+                <PlaceInput
+                  role="gate"
+                  label="Receiving gate"
+                  placeholder="Choose or type a gate"
+                  value={gate}
+                  className="bg-bg-subtle focus:bg-bg-base"
+                  labelClassName="text-sm"
+                  error={errors.gate}
+                  onChange={(value) => {
+                    setGate(value);
+                    setIsDirty(true);
+                  }}
+                />
+              </div>
+              <div className="border-t border-border pt-3">
+                <div className="grid gap-x-4 gap-y-3 sm:grid-cols-2">
                   <NamedInput
                     list="carriers"
                     noun="carrier"
@@ -687,240 +723,245 @@ export function NewPurchasePage({
                     />
                   </Field>
                 </div>
-              </section>
-            )}
-            {step === 1 && (
-              <section className="space-y-3 p-4 sm:p-5">
-                <div className="flex flex-wrap items-start justify-between gap-3">
+              </div>
+            </section>
+          )}
+
+          {currentStep === 1 && (
+            <section className="space-y-3 p-4 sm:p-5">
+              <div className="flex items-center justify-between gap-3">
+                <h3 className="text-sm font-semibold text-text-primary">
+                  Products
+                </h3>
+                <div className="flex items-center gap-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    onClick={() => setAddRowTick((tick) => tick + 1)}
+                    className="h-7 gap-1 px-2.5 text-[13px]"
+                  >
+                    <PlusIcon className="h-3 w-3" />
+                    Add product
+                  </Button>
+                </div>
+              </div>
+              <div className="-mx-4 sm:-mx-5">
+                <VoucherLinesTable
+                  mode="new"
+                  addRowTick={addRowTick}
+                  defaultCustomer={defaultCustomer}
+                  lines={lines.map(draftToVoucherLine)}
+                  todayRate={todayRate}
+                  discount={{
+                    kind: discountKind,
+                    value: discountTyped,
+                    rate: discountRateTyped,
+                  }}
+                  note={note}
+                  voucherPhotoCount={stagedPhotos.length}
+                  voucherPhotoUrls={stagedPhotos.map((p) => p.previewUrl)}
+                  onOpenPhotos={() => setPhotosModalOpen(true)}
+                  onAddPhotos={(files) => {
+                    const added = files.map((file) => ({
+                      file,
+                      previewUrl: URL.createObjectURL(file),
+                    }));
+                    setStagedPhotos((prev) => [...prev, ...added]);
+                  }}
+                  onDeletePhoto={(rawUrl) => {
+                    setStagedPhotos((prev) => {
+                      const target = prev.find((p) => p.previewUrl === rawUrl);
+                      if (target) URL.revokeObjectURL(target.previewUrl);
+                      return prev.filter((p) => p.previewUrl !== rawUrl);
+                    });
+                  }}
+                  onNoteChange={(next) => {
+                    setNote(next);
+                    setIsDirty(true);
+                  }}
+                  onDiscountChange={(next) => {
+                    setDiscountKind(next.kind);
+                    setDiscountValue(
+                      next.kind === "none" ? "" : String(next.value),
+                    );
+                    setDiscountRate(next.rate ? String(next.rate) : "");
+                    setIsDirty(true);
+                  }}
+                  onDraftChange={(rows) => {
+                    setLines((current) =>
+                      rows.map((row) => voucherLineToDraft(row, current)),
+                    );
+                    setIsDirty(true);
+                  }}
+                />
+              </div>
+              {Object.entries(errors)
+                .filter(
+                  ([key]) =>
+                    key === "form" ||
+                    key === "lines" ||
+                    key.startsWith("stock.") ||
+                    key.startsWith("line.") ||
+                    key.startsWith("price."),
+                )
+                .map(([key, message]) => (
+                  <p key={key} role="alert" className="text-sm text-error">
+                    {message}
+                  </p>
+                ))}
+            </section>
+          )}
+
+          {currentStep === 2 && (
+            <section className="space-y-4 p-4 sm:p-5">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-3">
+                <div className="grid gap-x-6 gap-y-1 text-sm sm:grid-cols-2 lg:grid-cols-4">
                   <div>
-                    <h3 className="text-sm font-semibold text-text-primary">
-                      2. Products
-                    </h3>
-                    <p className="mt-1 text-xs text-text-muted">
-                      Add the products you are buying and their buying prices.
+                    <span className="text-xs text-text-muted">Supplier</span>
+                    <p className="font-semibold text-text-primary">
+                      {supplier.trim()}
                     </p>
                   </div>
-                  <div className="flex items-center gap-2">
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="secondary"
-                      onClick={addWaitingProducts}
-                      disabled={!supplier.trim()}
-                      title={
-                        supplier.trim()
-                          ? undefined
-                          : "Choose the supplier first"
-                      }
-                      className="h-7 gap-1 px-2.5 text-[13px]"
-                    >
-                      Add what customers are waiting for
-                    </Button>
-                    <Button
-                      type="button"
-                      size="sm"
-                      onClick={() => setAddRowTick((tick) => tick + 1)}
-                      className="h-7 gap-1 px-2.5 text-[13px]"
-                    >
-                      <PlusIcon className="h-3 w-3" />
-                      Add product
-                    </Button>
+                  <div>
+                    <span className="text-xs text-text-muted">Date</span>
+                    <p className="font-mono text-text-primary">{date}</p>
                   </div>
-                </div>
-                <div className="-mx-4 sm:-mx-5">
-                  <VoucherLinesTable
-                    mode="new"
-                    addRowTick={addRowTick}
-                    lines={lines.map(draftToVoucherLine)}
-                    todayRate={todayRate}
-                    discount={{
-                      kind: discountKind,
-                      value: discountTyped,
-                      rate: discountRateTyped,
-                    }}
-                    onDiscountChange={(next) => {
-                      setDiscountKind(next.kind);
-                      setDiscountValue(
-                        next.kind === "none" ? "" : String(next.value),
-                      );
-                      setDiscountRate(next.rate ? String(next.rate) : "");
-                      setIsDirty(true);
-                    }}
-                    onDraftChange={(rows) => {
-                      setLines((current) =>
-                        rows.map((row) => voucherLineToDraft(row, current)),
-                      );
-                      setIsDirty(true);
-                    }}
-                  />
-                </div>
-                {Object.entries(errors)
-                  .filter(
-                    ([key]) =>
-                      key === "lines" ||
-                      key.startsWith("stock.") ||
-                      key.startsWith("line.") ||
-                      key.startsWith("price."),
-                  )
-                  .map(([key, message]) => (
-                    <p key={key} role="alert" className="text-sm text-error">
-                      {message}
+                  <div>
+                    <span className="text-xs text-text-muted">
+                      Receiving gate
+                    </span>
+                    <p className="text-text-primary">
+                      {gate.trim() || "—"}
                     </p>
-                  ))}
-              </section>
-            )}
-            {step === 2 && (
-              <section className="space-y-3 p-4 sm:p-5">
-                <div>
-                  <h3 className="text-sm font-semibold text-text-primary">
-                    3. Review and confirm
-                  </h3>
-                  <p className="mt-1 text-xs text-text-muted">
-                    Check the voucher before saving it.
-                  </p>
+                  </div>
+                  {(cargo.trim() || packages.trim()) && (
+                    <div>
+                      <span className="text-xs text-text-muted">
+                        Carrier / Packages
+                      </span>
+                      <p className="text-text-primary">
+                        {[
+                          cargo.trim(),
+                          packages.trim() ? `${packages.trim()} pkg` : "",
+                        ]
+                          .filter(Boolean)
+                          .join(" · ")}
+                      </p>
+                    </div>
+                  )}
                 </div>
-                <dl className="grid gap-3 rounded-lg border border-border bg-bg-subtle p-3.5 text-xs sm:grid-cols-2 lg:grid-cols-4">
-                  <ReviewFact label="Voucher number" value={voucherNo} />
-                  <ReviewFact label="Voucher date" value={formatDate(date)} />
-                  <ReviewFact label="Supplier" value={supplier || "—"} />
-                  <ReviewFact label="Receiving gate" value={gate || "—"} />
-                  <ReviewFact
-                    label="Products / quantity"
-                    value={`${filledLines.length} items · ${sets(totalPairs)}`}
-                  />
-                  <ReviewFact
-                    label="Voucher total"
-                    value={formatKyat(totalAmount)}
-                  />
-                </dl>
-                <TableContainer className="rounded-none border-x border-b border-border shadow-none">
-                  <Thead>
-                    <Tr>
-                      <Th className="min-w-[13rem] !py-1">Product</Th>
-                      <Th className="min-w-[13rem] !py-1">
-                        Colors &amp; quantities
-                      </Th>
-                      <Th className="w-44 !py-1 text-right">Buying price</Th>
-                      <Th className="w-32 !py-1 text-right">Total (Baht)</Th>
-                      <Th className="w-36 !py-1 text-right">Total (Ks)</Th>
-                    </Tr>
-                  </Thead>
-                  <Tbody>
-                    {filledLines.map((line, index) => (
-                      <Tr key={`${line.stock_code}-${index}`}>
-                        <Td className="!py-1">
-                          <span className="font-semibold">
-                            {line.stock_code}
-                          </span>{" "}
-                          <span className="text-text-muted">
-                            · {GROUP_LABELS[line.product_group]}
-                          </span>
-                          <span className="block break-words">
-                            {line.description}
-                          </span>
-                        </Td>
-                        <Td className="!py-1">
-                          <ChipsWithTotal
-                            breakdown={line.color_breakdown}
-                            unit={line.unit}
-                            conversions={line.unit_conversions}
-                          />
-                        </Td>
-                        <Td className="!py-1 text-right font-mono text-[13px]">
-                          {`${formatKyat(Number(line.buying_price) || 0)} / ${unitName(line.unit, 1)}`}
-                        </Td>
-                        <Td className="!py-1 text-right font-mono text-[13px] font-semibold">
-                          {lineBahtTotal(draftToVoucherLine(line, index)) ===
-                          null ? (
-                            <span className="font-normal text-text-muted">
-                              —
-                            </span>
-                          ) : (
-                            formatBaht(
-                              lineBahtTotal(draftToVoucherLine(line, index)) ??
-                                0,
-                            )
-                          )}
-                        </Td>
-                        <Td className="!py-1 text-right font-mono text-[13px] font-semibold">
-                          {formatKyat(
-                            pricedAmount(
-                              draftPairs(line),
-                              line.unit,
-                              Number(line.buying_price) || 0,
-                              line.unit_conversions,
-                            ),
-                          )}
-                        </Td>
-                      </Tr>
-                    ))}
-                    {discount > 0 && (
-                      <>
-                        <Tr className="bg-bg-subtle">
-                          <Td className="!py-1 text-[13px]" colSpan={3}>
-                            Lines total
-                          </Td>
-                          <Td className="!py-1 text-right font-mono text-[13px]">
-                            {bahtBefore.baht > 0
-                              ? formatBaht(bahtBefore.baht)
-                              : ""}
-                          </Td>
-                          <Td className="!py-1 text-right font-mono text-[13px]">
-                            {formatKyat(linesTotal)}
-                          </Td>
-                        </Tr>
-                        <Tr className="bg-bg-subtle">
-                          <Td className="!py-1 text-[13px]" colSpan={3}>
-                            Supplier discount
-                          </Td>
-                          <Td className="!py-1 text-right font-mono text-[13px]">
-                            {discountKind === "baht" && discountTyped > 0
-                              ? `− ${formatBaht(discountTyped)}`
-                              : ""}
-                          </Td>
-                          <Td className="!py-1 text-right font-mono text-[13px]">
-                            {`− ${formatKyat(discount)}`}
-                          </Td>
-                        </Tr>
-                      </>
-                    )}
-                    <Tr className="bg-bg-subtle font-semibold">
-                      <Td className="!py-1 text-[13px]">Total</Td>
-                      <Td className="!py-1 font-mono text-[13px]">
-                        {sets(totalPairs)}
-                      </Td>
-                      <Td className="!py-1" />
-                      <Td
-                        className="!py-1 text-right font-mono text-[13px] text-brand"
-                        title={
-                          bahtAfter.kyatDiscountNotInBaht > 0
-                            ? "The discount is in Ks, so it is not taken off the Baht total."
-                            : undefined
-                        }
-                      >
-                        {bahtAfter.baht > 0 ? formatBaht(bahtAfter.baht) : ""}
-                      </Td>
-                      <Td className="!py-1 text-right font-mono text-[13px] text-brand">
-                        {formatKyat(totalAmount)}
-                      </Td>
-                    </Tr>
-                  </Tbody>
-                </TableContainer>
-                <div className="rounded-lg border border-border bg-bg-subtle px-3 py-2.5 text-xs text-text-secondary">
-                  {slipKnown
-                    ? `A shipment will be added with the voucher${gate.trim() ? `, going to ${gate.trim()}` : ""}.`
-                    : "No shipment yet: add the supplier's shipment (carrier and packages) from the voucher when it comes."}
-                </div>
-                {errors.form && (
-                  <p role="alert" className="text-sm text-error">
-                    {errors.form}
-                  </p>
-                )}
-              </section>
-            )}
-          </>
-        }
-      </Panel>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => setStep(0)}
+                >
+                  Edit supplier info
+                </Button>
+              </div>
+
+              <div className="-mx-4 sm:-mx-5">
+                <VoucherLinesTable
+                  mode="new"
+                  readOnly
+                  lines={filledLines.map(draftToVoucherLine)}
+                  todayRate={todayRate}
+                  discount={{
+                    kind: discountKind,
+                    value: discountTyped,
+                    rate: discountRateTyped,
+                  }}
+                  note={note}
+                />
+              </div>
+              {errors.form && (
+                <p role="alert" className="text-sm text-error">
+                  {errors.form}
+                </p>
+              )}
+            </section>
+          )}
+        </Panel>
+      </div>
+      {pendingNewSupplier && (
+        <ConfirmDialog
+          isOpen={Boolean(pendingNewSupplier)}
+          title={`New supplier: “${pendingNewSupplier}”`}
+          message={
+            <span>
+              Save{" "}
+              <span className="font-semibold text-text-primary">
+                “{pendingNewSupplier}”
+              </span>{" "}
+              to your suppliers for future vouchers?
+            </span>
+          }
+          confirmLabel="Save supplier"
+          cancelLabel="Not now"
+          loading={addingSupplier}
+          onConfirm={async () => {
+            setAddingSupplier(true);
+            try {
+              const added = await addToList("suppliers", pendingNewSupplier);
+              setSupplier(added);
+              toast("success", `Supplier “${added}” added.`);
+              setPendingNewSupplier(null);
+              void createPurchase();
+            } catch (err: unknown) {
+              toast(
+                "error",
+                err instanceof Error
+                  ? err.message
+                  : "Could not add the supplier.",
+              );
+            } finally {
+              setAddingSupplier(false);
+            }
+          }}
+          onCancel={() => {
+            setPendingNewSupplier(null);
+            setSupplier("");
+            toast(
+              "info",
+              "Please choose an existing supplier or save the new supplier.",
+            );
+          }}
+        />
+      )}
+
+      <ProductPhotoViewerModal
+        isOpen={photosModalOpen}
+        onClose={() => setPhotosModalOpen(false)}
+        stockCode="New Voucher"
+        description="Voucher photos · Supplier slips & customer references"
+        photos={[...stagedPhotos].reverse().map((p, i) => ({
+          id: p.previewUrl,
+          url: p.previewUrl,
+          rawUrl: p.previewUrl,
+          isCover: i === 0,
+        }))}
+        onAddPhotos={(files) => {
+          const added = files.map((file) => ({
+            file,
+            previewUrl: URL.createObjectURL(file),
+          }));
+          setStagedPhotos((prev) => [...prev, ...added]);
+        }}
+        onDeletePhoto={(_idx, photo) => {
+          setStagedPhotos((prev) => {
+            const target = prev.find((p) => p.previewUrl === photo.rawUrl);
+            if (target) URL.revokeObjectURL(target.previewUrl);
+            return prev.filter((p) => p.previewUrl !== photo.rawUrl);
+          });
+        }}
+        onSetCoverPhoto={(_idx, photo) => {
+          setStagedPhotos((prev) => {
+            const target = prev.find((p) => p.previewUrl === photo.rawUrl);
+            if (!target) return prev;
+            return [...prev.filter((p) => p.previewUrl !== photo.rawUrl), target];
+          });
+        }}
+      />
     </WorkPage>
   );
 }

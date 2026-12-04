@@ -66,7 +66,6 @@ TOPIC_OF_TOOL = {
     "get_wholesale_inventory": "wholesale",
     "get_wholesale_customers": "wholesale",
     "get_wholesale_next_steps": "wholesale",
-    "get_wholesale_price_suggestion": "wholesale",
     "get_wholesale_record": "wholesale",
 }
 

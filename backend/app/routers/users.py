@@ -14,6 +14,7 @@ from app.core.security import get_current_app_user
 from app.db.session import get_db
 from app.models.branch import Branch
 from app.models.user import User, UserRole
+from app.services import response_cache
 from app.services.auth_password import set_auth_password
 from app.db.base import Base
 from app.models.assistant_conversation import (
@@ -26,7 +27,7 @@ from app.models.assistant_conversation import (
 
 router = APIRouter(prefix="/api/users", tags=["users"])
 
-RoleValue = Literal["development", "admin", "retail_management", "retail", "wholesale"]
+RoleValue = Literal["development", "admin", "retail_management", "retail", "wholesale", "grocery_user", "grocery"]
 ORIGIN_HEADER = "http://localhost:8000"
 AUTH_TIMEOUT = httpx.Timeout(15.0)
 
@@ -91,7 +92,7 @@ def _require_assignable_role(actor: User, role: UserRole) -> None:
 
 
 def _validate_assignment(role: UserRole, branch_id: str | None, db: Session) -> None:
-    if role in (UserRole.DEVELOPMENT, UserRole.ADMIN, UserRole.RETAIL_MANAGEMENT, UserRole.RETAIL):
+    if role in (UserRole.DEVELOPMENT, UserRole.ADMIN, UserRole.RETAIL_MANAGEMENT, UserRole.RETAIL, UserRole.GROCERY_USER, UserRole.GROCERY):
         # A branch is optional here; without one the account sees every branch. (For a
         # retail user that means every retail branch, with a retail user's usual limits.)
         if branch_id is not None and db.get(Branch, branch_id) is None:
@@ -224,6 +225,8 @@ def update_user(
     account.role = next_role
     account.branch_id = next_branch_id
     db.commit()
+    response_cache.clear_prefix("app_user")
+    response_cache.clear_prefix("wholesale_branches")
     db.refresh(account)
     return _user_out(account)
 
@@ -326,3 +329,5 @@ def delete_user(
 
     db.delete(account)
     db.commit()
+    response_cache.clear_prefix("app_user")
+    response_cache.clear_prefix("wholesale_branches")

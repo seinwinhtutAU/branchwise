@@ -159,3 +159,21 @@ def test_wholesale_summary_reads_across_branches_for_admin(
     assert "revenue_this_period" in summary
     assert "factories" in summary
 
+
+def test_wholesale_data_version_endpoint(
+    authed_client: TestClient, db_session: Session
+) -> None:
+    db_session.add(
+        User(
+            id="test-user-id",
+            name="Development",
+            email="development@example.com",
+            role=UserRole.DEVELOPMENT,
+        )
+    )
+    db_session.commit()
+    resp = authed_client.get("/api/wholesale/monitoring/data-version")
+    assert resp.status_code == 200
+    assert "version" in resp.json()
+    assert isinstance(resp.json()["version"], str)
+

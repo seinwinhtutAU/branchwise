@@ -5,14 +5,18 @@ from sqlalchemy.orm import Session
 from app.wholesale.services.inventory import (
     delivered_pairs_by_order,
 )
+from app.wholesale.services.master_data import stock_code_identity_map
 from app.wholesale.services.money import voucher_totals
 from app.wholesale.services.orders import list_orders
+from app.wholesale.services.snapshot_loader import WholesaleSnapshot
 from app.wholesale.services.supplier_vouchers_service import list_vouchers
 
 
-def unpaid_vouchers(db: Session, branch_id: str | None) -> dict:
+def unpaid_vouchers(
+    db: Session, branch_id: str | None, *, vouchers=None
+) -> dict:
     rows = []
-    for voucher in list_vouchers(db, branch_id):
+    for voucher in (vouchers if vouchers is not None else list_vouchers(db, branch_id)):
         totals = voucher_totals(voucher)
         if totals["balance_due"] <= 0:
             continue
@@ -32,9 +36,10 @@ def wholesale_summary_snapshot(
     window=None,
 ) -> dict:
     from app.wholesale.services.dashboard import _stock_values, revenue_dashboard
-    from app.wholesale.services.stock_records import stock_records
 
-    records = stock_records(db, branch_id)
+    snapshot = WholesaleSnapshot(db, branch_id)
+    code_map = snapshot.code_map
+    records = snapshot.records
 
     total_on_hand_pairs = 0
     total_supplier_pairs = 0
@@ -79,10 +84,10 @@ def wholesale_summary_snapshot(
     # Locations
     location_rows = []
     color_map = {
-        "zay gyi st.": "#5252E8",
-        "zay gyi st, magway": "#5252E8",
-        "zay gyi st": "#5252E8",
-        "mawlamyine": "#0D9488",
+        "market street gate.": "#5252E8",
+        "market street gate": "#5252E8",
+        "market street gate": "#5252E8",
+        "downtown gate": "#0D9488",
         "mandalay": "#E88B1A",
     }
     if loc_totals:
@@ -91,18 +96,27 @@ def wholesale_summary_snapshot(
             c = color_map.get(loc_name.lower(), "#5252E8")
             location_rows.append({"name": loc_name, "sets": sets, "color": c})
 
-    # Fulfillment
+    # Fulfillment (historical CustomerOrders + SupplierVoucher customer lines)
+    all_orders = snapshot.all_orders
+    all_vouchers = snapshot.all_vouchers
+    active_orders = snapshot.active_orders
+    voucher_customer_lines = [
+        line
+        for voucher in all_vouchers
+        for line in voucher.lines
+        if (line.customer_name or "").strip()
+    ]
     total_demand = sum(
         sum(line.quantity_pairs for line in order.lines)
-        for order in list_orders(db, branch_id)
-        if not order.cancelled
-    )
+        for order in active_orders
+    ) + sum(max(0, line.quantity_pairs) for line in voucher_customer_lines)
     if total_demand > 0:
-        delivered_pairs_dict = delivered_pairs_by_order(
-            db, [o.id for o in list_orders(db, branch_id) if not o.cancelled], branch_id
-        )
+        delivered_pairs_dict = snapshot.delivered_by_order
         delivered_sum = sum(
             sum(pairs_map.values()) for pairs_map in delivered_pairs_dict.values()
+        ) + sum(
+            min(max(0, line.quantity_pairs), max(0, line.delivered_quantity_pairs or 0))
+            for line in voucher_customer_lines
         )
         del_pct = min(100, max(0, round(delivered_sum / total_demand * 100)))
         alloc_pct = min(100 - del_pct, max(0, round(total_allocated_pairs / total_demand * 100)))
@@ -119,8 +133,16 @@ def wholesale_summary_snapshot(
 
     if window is None:
         from app.wholesale.routers.common import resolve_window
-        window = resolve_window("30d")
-    revenue = revenue_dashboard(db, branch_id, window)
+        window = resolve_window("30d", None, None)
+    revenue = revenue_dashboard(
+        db,
+        branch_id,
+        window,
+        records=records,
+        code_map=code_map,
+        all_orders=all_orders,
+        all_vouchers=all_vouchers,
+    )
     palette = ["#5252E8", "#7575EA", "#A2A2F1", "#C7C7F7"]
     factories = [
         {"name": row["factory_name"], "revenue": row["delivered_revenue"], "color": palette[min(index, len(palette) - 1)]}
@@ -128,12 +150,16 @@ def wholesale_summary_snapshot(
     ]
     revenue_this_period = revenue["delivered_revenue"]["value"] if revenue else 0.0
 
-    vouchers = unpaid_vouchers(db, branch_id)
+    vouchers = unpaid_vouchers(db, branch_id, vouchers=all_vouchers)
     to_pay_suppliers = sum(float(r["balance_due"]) for r in vouchers["rows"])
     money_received = float(revenue["collected"]["value"]) if revenue else 0.0
     unpaid_by_customers = float(revenue["receivables"]) if revenue else 0.0
-    potential_sales, stock_cost = _stock_values(db, branch_id)
-    inventory_value = float(revenue["inventory_cost_value"]) if (revenue and revenue.get("inventory_cost_value", 0) > 0) else float(stock_cost or potential_sales)
+    if revenue:
+        potential_sales = float(revenue.get("potential_stock_sales_value", 0) or 0)
+        stock_cost = float(revenue.get("inventory_cost_value", 0) or 0)
+    else:
+        potential_sales, stock_cost = _stock_values(db, branch_id, records=records, code_map=code_map)
+    inventory_value = stock_cost if stock_cost > 0 else potential_sales
 
     return {
         "physical_stock_sets": on_hand_sets,

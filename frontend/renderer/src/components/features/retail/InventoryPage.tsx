@@ -185,9 +185,15 @@ export function InventoryPage({
         type: "search",
         keys: ["StockCode", "Description"],
         placeholder: "Stock code or description",
+        serverParam: "search",
       },
-      { type: "select", key: "Group", label: "Group" },
-      { type: "dateRange", key: "Snapshot_At", label: "Last Updated" },
+      { type: "select", key: "Group", label: "Group", serverParam: "group" },
+      {
+        type: "dateRange",
+        key: "Snapshot_At",
+        label: "Last Updated",
+        serverParam: { from: "date_from", to: "date_to" },
+      },
     ],
     [],
   );
@@ -267,6 +273,7 @@ export function InventoryPage({
           rowKey={(row, i) => `${row.StockCode}-${row.Branch}-${i}`}
           emptyTitle="No inventory yet"
           emptyDescription="Import an inventory file to see it here."
+          serverPaged
           headerAddon={subTabSwitcher}
         />
       )}

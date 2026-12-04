@@ -4,6 +4,7 @@ import {
   type ShipmentStop,
   type StopLink,
 } from "./shipments";
+import { type UnitConversions } from "../shared/units";
 
 export const NO_CAP = 99999;
 /** The longest a road is (the distance between two columns of places), and the shortest it is
@@ -30,10 +31,29 @@ export const HALO = {
 const LANE_PAD = 30;
 export const MARGIN_RIGHT = 150;
 
-/** What a counted place has counted so far. */
+/** What a counted place has received so far (in pairs, formatted without package breakdown). */
 export interface GateCount {
-  counted: number;
-  total: number;
+  receivedPairs: number;
+  unitConversions?: UnitConversions;
+  counted?: number;
+  total?: number;
+}
+
+/** A warehouse destination connected after a receiving gate based on actual transfers. */
+export interface RouteWarehouseNode {
+  id: string;
+  gateStopId: string;
+  location: string;
+  quantityPairs: number;
+  movedOn?: string | null;
+}
+
+export interface PlacedWarehouse {
+  node: RouteWarehouseNode;
+  fromX: number;
+  fromY: number;
+  x: number;
+  y: number;
 }
 
 /** What the selected shipment can do; the others only show their figures. */
@@ -90,6 +110,7 @@ export interface Lane {
   top: number;
   height: number;
   places: Placed[];
+  warehouses: PlacedWarehouse[];
   /** Where the cargo company's road leaves the supplier. */
   startY: number;
 }
@@ -100,6 +121,7 @@ export function layoutLane(
   shipment: Shipment,
   top: number,
   column: number,
+  warehousesByStopId: Record<string, RouteWarehouseNode[]> = {},
 ): { lane: Lane; rows: number } {
   const places: Placed[] = [];
   let nextRow = 0;
@@ -145,6 +167,7 @@ export function layoutLane(
   };
   // A place where roads meet that goes on somewhere is placed like any other (level with what
   // follows it); one that ends there takes its own row.
+  const warehouseRows = new Map<string, { node: RouteWarehouseNode; gateStop: ShipmentStop; row: number }[]>();
   const settleMerge = (stop: ShipmentStop): number =>
     childrenOf(shipment, stop.stop_id).length > 0
       ? placeStop(stop)
@@ -152,10 +175,27 @@ export function layoutLane(
   const placeStop = (stop: ShipmentStop): number => {
     const known = rowsOfStops.get(stop.stop_id);
     if (known !== undefined) return known;
-    const rows = childrenOf(shipment, stop.stop_id).map((next) =>
+    const childRows = childrenOf(shipment, stop.stop_id).map((next) =>
       isMerge(next) ? settleMerge(next) : placeStop(next),
     );
-    const row = rowOf(rows);
+    if (childRows.length === 0 && stop.is_gate) {
+      const whNodes = warehousesByStopId[stop.stop_id] ?? [];
+      if (whNodes.length > 0) {
+        const allocated: { node: RouteWarehouseNode; gateStop: ShipmentStop; row: number }[] = [];
+        const rowsForWh: number[] = [];
+        for (const node of whNodes) {
+          const r = nextRow;
+          nextRow += 1;
+          allocated.push({ node, gateStop: stop, row: r });
+          rowsForWh.push(r);
+        }
+        warehouseRows.set(stop.stop_id, allocated);
+        const row = rowOf(rowsForWh);
+        rowsOfStops.set(stop.stop_id, row);
+        return row;
+      }
+    }
+    const row = rowOf(childRows);
     rowsOfStops.set(stop.stop_id, row);
     return row;
   };
@@ -189,6 +229,21 @@ export function layoutLane(
       y: top + LANE_PAD + rowsOfStops.get(stop.stop_id)! * ROW + ROW / 2,
     });
   }
+  const warehouses: PlacedWarehouse[] = [];
+  const placedByStopId = new Map(places.map((p) => [p.stop.stop_id, p]));
+  for (const [stopId, entries] of warehouseRows) {
+    const gatePlaced = placedByStopId.get(stopId);
+    if (!gatePlaced) continue;
+    for (const entry of entries) {
+      warehouses.push({
+        node: entry.node,
+        fromX: gatePlaced.x,
+        fromY: gatePlaced.y,
+        x: gatePlaced.x + column,
+        y: top + LANE_PAD + entry.row * ROW + ROW / 2,
+      });
+    }
+  }
   const rootRows = roots.map((root) => rowsOfStops.get(root.stop_id)!);
   const rows = Math.max(1, nextRow);
   const startRow =
@@ -200,6 +255,7 @@ export function layoutLane(
       top,
       height: rows * ROW + LANE_PAD * 2,
       places,
+      warehouses,
       startY: top + LANE_PAD + startRow * ROW + ROW / 2,
     },
   };
@@ -244,6 +300,7 @@ export function roadPoint(
 export type Open =
   | { kind: "place"; stopId: string }
   | { kind: "carrier"; stopId: string; fromId?: string }
+  | { kind: "warehouse"; warehouseId: string }
   | null;
 
 /** One road on the map: the one into a place from the place before it, or a further road into

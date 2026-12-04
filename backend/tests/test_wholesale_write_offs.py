@@ -382,83 +382,7 @@ def test_an_issue_can_be_made_of_colors_and_the_server_adds_them_up(
     assert _voucher_remaining(authed_client) == 12
 
 
-def test_manual_issue_creation_does_not_modify_business_data(
-    authed_client: TestClient, db_session: Session
-) -> None:
-    branch = _branch_and_user(db_session)
-    order = authed_client.post(
-        "/api/wholesale/orders",
-        json={
-            "customer_name": "Retail Shop",
-            "order_date": "2026-10-12",
-            "lines": [
-                {
-                    "stock_code": "SHOES-01",
-                    "description": "Running Shoes",
-                    "product_group": "man",
-                    "color_breakdown": "black2s",
-                    "unit": "set",
-                    "selling_price": 100,
-                }
-            ],
-        },
-    ).json()
-
-    # Pre-issue snapshot
-    order_before = authed_client.get(f"/api/wholesale/orders/{order['order_id']}").json()
-
-    # Create manual issue
-    create_res = authed_client.post(
-        "/api/wholesale/issues",
-        json={
-            "reference_type": "order",
-            "reference_id": order["order_id"],
-            "issue_type": "delivery_failed",
-            "subject_type": "delivery",
-            "affected_quantity": 2,
-            "note": "Customer was unavailable; retry tomorrow.",
-        },
-    )
-    assert create_res.status_code == 201
-    issue = create_res.json()
-    assert issue["reference_type"] == "order"
-    assert issue["reference_id"] == order["order_id"]
-    assert issue["issue_type"] == "delivery_failed"
-    assert issue["affected_quantity"] == 2
-    assert issue["status"] == "open"
-    assert issue["note"] == "Customer was unavailable; retry tomorrow."
-
-    # Verify business data is 100% UNCHANGED
-    order_after = authed_client.get(f"/api/wholesale/orders/{order['order_id']}").json()
-    assert order_after["total_quantity_pairs"] == order_before["total_quantity_pairs"]
-    assert order_after["total_amount"] == order_before["total_amount"]
-    assert order_after["order_status"] == order_before["order_status"]
-    assert order_after["lines"][0]["lost_quantity_pairs"] == order_before["lines"][0]["lost_quantity_pairs"]
-    assert order_after["lines"][0]["delivered_quantity_pairs"] == order_before["lines"][0]["delivered_quantity_pairs"]
-
-    # Mark resolved
-    resolve_res = authed_client.post(f"/api/wholesale/issues/{issue['id']}/resolve")
-    assert resolve_res.status_code == 200
-    assert resolve_res.json()["status"] == "resolved"
-    assert resolve_res.json()["resolved_at"] is not None
-
-    # Verify issues list filtering
-    open_issues = authed_client.get("/api/wholesale/issues", params={"status": "open"}).json()
-    assert len(open_issues) == 0
-    resolved_issues = authed_client.get("/api/wholesale/issues", params={"status": "resolved"}).json()
-    assert len(resolved_issues) == 1
-    assert resolved_issues[0]["id"] == issue["id"]
-
-    # Delete the resolved manual issue
-    del_res = authed_client.delete(f"/api/wholesale/issues/{issue['id']}")
-    assert del_res.status_code == 204
-
-    # Verify issue is removed
-    after_del = authed_client.get("/api/wholesale/issues").json()
-    assert len(after_del) == 0
-
-
-def test_old_quantity_change_records_are_hidden_from_issues_list(
+def test_old_quantity_change_records_are_hidden_from_write_offs_list(
     authed_client: TestClient, db_session: Session
 ) -> None:
     from app.wholesale.models.entities import WholesaleWriteOff, WholesaleWriteOffReason
@@ -486,11 +410,7 @@ def test_old_quantity_change_records_are_hidden_from_issues_list(
     db_session.add(old_record)
     db_session.commit()
 
-    # /api/wholesale/issues should NOT return quantity_change
-    issues = authed_client.get("/api/wholesale/issues").json()
-    assert len(issues) == 0
-
-    # /api/wholesale/write-offs should NOT return quantity_change either
+    # /api/wholesale/write-offs should NOT return quantity_change
     write_offs = authed_client.get("/api/wholesale/write-offs").json()
     assert len(write_offs) == 0
 

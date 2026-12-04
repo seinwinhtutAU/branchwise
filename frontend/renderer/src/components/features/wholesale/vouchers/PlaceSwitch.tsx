@@ -2,38 +2,12 @@ import { cn } from "@renderer/lib/utils";
 import { Select } from "@renderer/components/ui/Select";
 import { type Receiving } from "../receiving/receivings";
 import { type Shipment } from "../delivery/shipments";
+import {
+  otherPlaces,
+  receivingGateForStop,
+} from "./placeSwitchHelpers";
 
-type PlaceChoice = { shipment: Shipment; stop: Shipment["stops"][number] };
-
-/** Places that are not a gate and have no count yet: any of them can still be counted. */
-function otherPlaces(
-  shipments: Shipment[],
-  receivings: Receiving[],
-): PlaceChoice[] {
-  return shipments.flatMap((shipment) =>
-    shipment.stops
-      .filter(
-        (stop) =>
-          !stop.is_gate &&
-          !receivings.some((receiving) => receiving.stop_id === stop.stop_id),
-      )
-      .map((stop) => ({ shipment, stop })),
-  );
-}
-
-/** The gate on the same shipment as a temporary count at another place. */
-export function receivingGateForStop(
-  shipments: Shipment[],
-  stopId: string | undefined,
-): PlaceChoice | undefined {
-  const shipment = shipments.find((entry) =>
-    entry.stops.some((stop) => stop.stop_id === stopId),
-  );
-  const stop = shipment?.stops.find((entry) => entry.is_gate);
-  return shipment && stop ? { shipment, stop } : undefined;
-}
-
-/** The "Count at another place" dropdown, for putting beside other fields. */
+/** The "Count at route stop" dropdown, for putting beside other fields. */
 export function PlaceSelect({
   shipments,
   activeStopId,
@@ -57,7 +31,7 @@ export function PlaceSelect({
   return (
     <Select
       size="sm"
-      aria-label="Count at another place"
+      aria-label="Count at route stop"
       className="w-48"
       value={activeIsOther ? (activeStopId ?? "") : ""}
       onChange={(event) => {
@@ -74,7 +48,7 @@ export function PlaceSelect({
       <option value="">
         {receivingGate
           ? `← Back to receiving gate: ${receivingGate.stop.stop_name}`
-          : "Count at another place…"}
+          : "Count at route stop…"}
       </option>
       {others.map(({ shipment, stop }) => (
         <option key={stop.stop_id} value={stop.stop_id}>
@@ -117,7 +91,7 @@ export function PlaceSwitch({
   );
   const others = showOthers ? otherPlaces(shipments, receivings) : [];
   const several = shipments.length > 1;
-  if (options.length < 2 && others.length === 0 && !trailing) return null;
+  if (options.length < 2 && !trailing) return null;
   return (
     <div className="flex flex-wrap items-center justify-between gap-2">
       <div className="flex flex-wrap items-center gap-2">
@@ -150,7 +124,7 @@ export function PlaceSwitch({
             })}
           </div>
         )}
-        {others.length > 0 && (
+        {options.length > 1 && others.length > 0 && (
           <PlaceSelect
             shipments={shipments}
             activeStopId={activeStopId}

@@ -7,9 +7,9 @@ from app.core.security import get_current_app_user
 from app.db.session import get_db
 from app.models.branch import Branch
 from app.models.user import User
-from app.retail.services.purchasing import get_purchasing_recommendations
+from app.retail.services.purchasing import cached_purchasing_recommendations
 from app.services.branches import list_retail_branches, resolve_branch_id
-from app.retail.routers.common import require_retail_operations
+from app.retail.routers.common import require_retail_operations, safe_content_disposition
 
 router = APIRouter(prefix="/api/purchasing", tags=["purchasing"], dependencies=[Depends(require_retail_operations)])
 
@@ -39,6 +39,12 @@ def _resolve_target_branch(user: User, branch_id: str | None, db: Session) -> tu
     return first_retail.id, first_retail.name
 
 
+def _cached_recommendations(
+    db: Session, branch_id: str, target_months: float | None
+) -> dict:
+    return cached_purchasing_recommendations(db, branch_id, target_months=target_months)
+
+
 @router.get("/recommendations")
 def get_recommendations(
     branch_id: str | None = Query(None, description="Branch ID (admin only)"),
@@ -53,7 +59,7 @@ def get_recommendations(
     db: Session = Depends(get_db),
 ) -> dict:
     resolved_id, b_name = _resolve_target_branch(user, branch_id, db)
-    data = get_purchasing_recommendations(db, resolved_id, target_months=target_months)
+    data = _cached_recommendations(db, resolved_id, target_months)
 
     rows = data["rows"]
 
@@ -99,7 +105,7 @@ def export_recommendations(
     db: Session = Depends(get_db),
 ) -> Response:
     resolved_id, b_name = _resolve_target_branch(user, branch_id, db)
-    data = get_purchasing_recommendations(db, resolved_id, target_months=target_months)
+    data = _cached_recommendations(db, resolved_id, target_months)
 
     rows = data["rows"]
     if reorder_only:
@@ -145,5 +151,5 @@ def export_recommendations(
     return Response(
         content=output.getvalue(),
         media_type="text/csv",
-        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        headers={"Content-Disposition": safe_content_disposition(filename, "reorder_list.csv")},
     )

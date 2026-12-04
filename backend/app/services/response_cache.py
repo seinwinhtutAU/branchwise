@@ -33,6 +33,7 @@ and retries (or several screens asking at once) each start the same slow computa
 which slows the first one further.
 """
 
+from collections import OrderedDict
 import threading
 import time
 from typing import Callable, TypeVar
@@ -47,55 +48,136 @@ T = TypeVar("T")
 # A backstop against a change this cache's version key turns out not to cover, not the
 # mechanism it depends on for everyday correctness.
 _TTL_SECONDS = 10 * 60
+_MICRO_TTL_SECONDS = 5.0
 # Bounds worst-case memory if many distinct (branch, period, day) combinations get
-# requested without ever being read again to let the TTL check evict them. Cleared
-# wholesale rather than evicting the single oldest entry — simpler, and at this app's
-# traffic the cap is not expected to be hit in practice.
+# requested without ever being read again to let the TTL check evict them. Uses LRU
+# eviction on _store without wiping active _locks so concurrent waiters keep sharing
+# a single lock per key.
 _MAX_ENTRIES = 500
 
-_store: dict[tuple, tuple[float, object]] = {}
+_store: OrderedDict[tuple, tuple[float, object]] = OrderedDict()
+_store_guard = threading.Lock()
 _locks: dict[tuple, threading.Lock] = {}
 _locks_guard = threading.Lock()
 
 
 def import_data_version(db: Session, branch_id: str | None) -> str:
     """Same aggregate as GET /api/imports/data-version, scoped to whichever branch is
-    being looked at rather than the caller's own — this is what changes when *that*
-    branch's imported data changes, regardless of who is asking. `branch_id=None` means
-    unscoped (an admin's business-wide view), matching that endpoint's own convention."""
-    query = db.query(
-        func.max(ImportBatch.created_at),
-        func.max(ImportBatch.reverted_at),
-        func.count(ImportBatch.id),
+    being looked at rather than the caller's own — cached briefly (5s) on PostgreSQL
+    and explicitly invalidated on local imports/reverts to avoid repeated WAN RTTs."""
+    def _compute() -> str:
+        query = db.query(
+            func.max(ImportBatch.created_at),
+            func.max(ImportBatch.reverted_at),
+            func.count(ImportBatch.id),
+        )
+        if branch_id is not None:
+            query = query.filter(ImportBatch.branch_id == branch_id)
+        created_at, reverted_at, batch_count = query.one()
+        return f"{created_at or ''}|{reverted_at or ''}|{batch_count}"
+
+    bind = db.get_bind()
+    if getattr(bind.dialect, "name", "") != "postgresql":
+        return _compute()
+    return cached(
+        ("import_version", branch_id, id(bind)),
+        _compute,
+        ttl_seconds=_MICRO_TTL_SECONDS,
     )
-    if branch_id is not None:
-        query = query.filter(ImportBatch.branch_id == branch_id)
-    created_at, reverted_at, batch_count = query.one()
-    return f"{created_at or ''}|{reverted_at or ''}|{batch_count}"
 
 
-def cached(key: tuple, compute: Callable[[], T]) -> T:
-    """Returns the cached value for `key` if present and still within the TTL backstop,
+def import_data_versions_by_branch(
+    db: Session, branch_ids: list[str] | tuple[str, ...]
+) -> dict[str, str]:
+    """Fetch per-branch import data versions in one GROUP BY query, cached 5s on Postgres."""
+    if not branch_ids:
+        return {}
+    sorted_ids = tuple(sorted(set(branch_ids)))
+
+    def _compute() -> dict[str, str]:
+        rows = (
+            db.query(
+                ImportBatch.branch_id,
+                func.max(ImportBatch.created_at),
+                func.max(ImportBatch.reverted_at),
+                func.count(ImportBatch.id),
+            )
+            .filter(ImportBatch.branch_id.in_(sorted_ids))
+            .group_by(ImportBatch.branch_id)
+            .all()
+        )
+        versions = {
+            bid: f"{created_at or ''}|{reverted_at or ''}|{batch_count}"
+            for bid, created_at, reverted_at, batch_count in rows
+            if bid is not None
+        }
+        return {bid: versions.get(bid, "||0") for bid in sorted_ids}
+
+    bind = db.get_bind()
+    if getattr(bind.dialect, "name", "") != "postgresql":
+        computed = _compute()
+    else:
+        computed = cached(
+            ("import_version", "by_branch", sorted_ids, id(bind)),
+            _compute,
+            ttl_seconds=_MICRO_TTL_SECONDS,
+        )
+    return {bid: computed.get(bid, "||0") for bid in branch_ids}
+
+
+def cached(
+    key: tuple,
+    compute: Callable[[], T],
+    *,
+    ttl_seconds: float = _TTL_SECONDS,
+) -> T:
+    """Returns the cached value for `key` if present and still within `ttl_seconds`,
     otherwise computes it, stores it, and returns it."""
-    hit = _store.get(key)
-    if hit is not None and time.monotonic() - hit[0] < _TTL_SECONDS:
-        return hit[1]  # type: ignore[return-value]
+    now = time.monotonic()
+    with _store_guard:
+        hit = _store.get(key)
+        if hit is not None:
+            if now - hit[0] < ttl_seconds:
+                _store.move_to_end(key)
+                return hit[1]  # type: ignore[return-value]
+            _store.pop(key, None)
+
     with _locks_guard:
         lock = _locks.setdefault(key, threading.Lock())
     with lock:
-        # Someone else may have finished computing this key while we waited for the lock.
-        hit = _store.get(key)
-        if hit is not None and time.monotonic() - hit[0] < _TTL_SECONDS:
-            return hit[1]  # type: ignore[return-value]
+        now = time.monotonic()
+        with _store_guard:
+            # Someone else may have finished computing this key while we waited for the lock.
+            hit = _store.get(key)
+            if hit is not None and now - hit[0] < ttl_seconds:
+                _store.move_to_end(key)
+                return hit[1]  # type: ignore[return-value]
+
         value = compute()
-        if len(_store) >= _MAX_ENTRIES:
-            _store.clear()
-            _locks.clear()
-        _store[key] = (time.monotonic(), value)
+        with _store_guard:
+            _store[key] = (time.monotonic(), value)
+            _store.move_to_end(key)
+            while len(_store) > _MAX_ENTRIES:
+                evicted_key, _ = _store.popitem(last=False)
+                with _locks_guard:
+                    evicted_lock = _locks.get(evicted_key)
+                    if evicted_lock is not None and not evicted_lock.locked():
+                        _locks.pop(evicted_key, None)
         return value
+
+
+def clear_prefix(*prefixes: str) -> None:
+    """Invalidate only cache entries whose key starts with any given namespace prefix."""
+    if not prefixes:
+        return
+    with _store_guard:
+        for key in list(_store.keys()):
+            if key and isinstance(key[0], str) and any(key[0].startswith(p) for p in prefixes):
+                _store.pop(key, None)
 
 
 def clear() -> None:
     """Called after a business-wide setting changes (nothing in the cache key tracks
     that), and by tests — production correctness never otherwise depends on this."""
-    _store.clear()
+    with _store_guard:
+        _store.clear()

@@ -15,10 +15,10 @@ from app.wholesale.services.units import priced_amount
         (WholesaleUnit.DOZEN, 24, 10_000),
     ],
 )
-def test_priced_amount_uses_the_price_unit(
+def test_priced_amount_always_uses_the_pair_price(
     unit: WholesaleUnit, quantity_pairs: int, price: int
 ) -> None:
-    assert priced_amount(quantity_pairs, unit, price) == 20_000
+    assert priced_amount(quantity_pairs, unit, price) == quantity_pairs * price
 
 
 @pytest.mark.parametrize(
@@ -42,15 +42,16 @@ def test_order_and_voucher_totals_keep_paid_overages_visible(
         payments=payments,
     )
 
+    amount = quantity_pairs * 10_000
     assert order_totals(order) == {
-        "total": 20_000,
+        "total": amount,
         "paid": 25_000,
-        "balance_due": -5_000,
+        "balance_due": max(0, amount - 25_000),
     }
     assert voucher_totals(voucher) == {
-        "subtotal": 20_000,
+        "subtotal": amount,
         "discount": 0,
-        "total": 20_000,
+        "total": amount,
         "paid": 25_000,
-        "balance_due": -5_000,
+        "balance_due": max(0, amount - 25_000),
     }

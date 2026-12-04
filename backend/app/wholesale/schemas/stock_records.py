@@ -8,8 +8,11 @@ from app.wholesale.models.entities import ProductGroup
 class StockRecordLocation(BaseModel):
     location: str
     on_hand_pairs: int
+    warehouse_pairs: int = 0
+    at_gate_pairs: int = 0
     is_warehouse: bool = False
     colors: str
+    warehouse_colors: str = ""
     last_moved_on: date | None = None
 
 
@@ -22,8 +25,10 @@ class StockRecordMoving(BaseModel):
 
 class StockRecord(BaseModel):
     stock_code: str
+    active: bool = True
     description: str
     product_group: ProductGroup
+    product_groups: list[str] = []
     on_hand_pairs: int
     warehouse_pairs: int = 0
     at_gate_pairs: int = 0
@@ -51,3 +56,4 @@ class StockRecord(BaseModel):
     status: str
     last_activity_on: date | None = None
     has_receiving_history: bool
+    recognized_stock_codes: list[str] = []

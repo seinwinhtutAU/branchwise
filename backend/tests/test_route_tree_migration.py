@@ -32,7 +32,7 @@ def _database() -> sa.engine.Connection:
     return conn
 
 
-def _shipment(conn, sid, no, *, gate, total, sent, final=0, cargo="Shwe Moe", split_from=None, created=1):
+def _shipment(conn, sid, no, *, gate, total, sent, final=0, cargo="Apex Logistics", split_from=None, created=1):
     conn.execute(
         sa.text(
             "INSERT INTO wholesale_shipments VALUES (:id, :no, :cargo, :gate, :total, :total * 10, :sent, :final, 0, :split, :created)"
@@ -154,13 +154,13 @@ def test_cargo_companies_and_carriers_in_use_join_the_one_carrier_list() -> None
     conn.execute(sa.text("CREATE TABLE wholesale_shipment_stops (id TEXT PRIMARY KEY, carrier_name TEXT)"))
     conn.execute(sa.text("INSERT INTO wholesale_carriers VALUES ('c1', 'U Hla', 1), ('c2', 'Ko Zaw', 1)"))
     conn.execute(sa.text("INSERT INTO wholesale_cargo_companies VALUES ('g1', 'Apex Logistics'), ('g2', 'u hla')"))
-    conn.execute(sa.text("INSERT INTO wholesale_shipments VALUES ('s1', 'Metro Freight'), ('s2', 'shwe moe cargo')"))
+    conn.execute(sa.text("INSERT INTO wholesale_shipments VALUES ('s1', 'Metro Freight'), ('s2', 'apex logistics')"))
     conn.execute(sa.text("INSERT INTO wholesale_shipment_stops VALUES ('t1', 'Ma Khin'), ('t2', '—'), ('t3', '')"))
 
     _carriers_migration().fold_cargo_companies(conn)
 
     names = sorted(row[0] for row in conn.execute(sa.text("SELECT name FROM wholesale_carriers")))
-    assert names == ["Metro Freight", "Ko Zaw", "Ma Khin", "Apex Logistics", "U Hla"]
+    assert names == ["Apex Logistics", "Ko Zaw", "Ma Khin", "Metro Freight", "U Hla"]
 
 
 def test_existing_places_start_with_sent_equal_to_arrived_except_the_first_road() -> None:

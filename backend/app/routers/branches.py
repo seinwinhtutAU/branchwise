@@ -8,6 +8,7 @@ from app.core.security import CurrentUser, get_current_app_user, get_current_use
 from app.db.session import get_db
 from app.models.branch import Branch
 from app.models.user import User, UserRole
+from app.services import response_cache
 from app.services.branches import list_retail_branches, list_wholesale_branches
 
 router = APIRouter(prefix="/api/branches", tags=["branches"])
@@ -70,5 +71,6 @@ def update_branch_date_formats(
     for key, value in updates.items():
         setattr(branch, key, value)
     db.commit()
+    response_cache.clear_prefix("wholesale_branches")
 
     return _branch_dict(branch)

@@ -214,40 +214,6 @@ def test_cost_tool_gives_the_gross_profit_or_says_why_it_cannot(
     )
 
 
-def test_price_suggestion_tool_gives_the_cost_and_the_profit_added(db_session: Session):
-    from app.models.app_settings import AppSetting
-
-    branch = _sales_fixture(db_session)
-    voucher = _voucher(
-        db_session, branch.id, "Golden Factory", date(2026, 9, 3), price=60.0
-    )  # 60 a pair, 360 a set
-    voucher.discount_kind, voucher.discount_value = "percent", 10  # 324 a set
-    db_session.add(
-        AppSetting(key="wholesale_profit", value={"kind": "amount", "value": 100})
-    )
-    db_session.commit()
-    tools, sources = _tools(db_session)
-
-    text = tools["get_wholesale_price_suggestion"].invoke({"stock_code": "a-1"})
-
-    assert (
-        "Suggested selling price for A-1" in text and "Ks 430 a set" in text
-    )  # 324 + 100 = 424, up to 430
-    assert "Cost Ks 324 a set" in text and "no transport cost written down yet" in text
-    assert "Ks 100 on every set" in text
-    assert sources[-1].source_name == "get_wholesale_price_suggestion"
-
-
-def test_price_suggestion_tool_says_so_when_no_voucher_has_the_product(
-    db_session: Session,
-):
-    tools, _ = _tools(db_session)
-
-    text = tools["get_wholesale_price_suggestion"].invoke({"stock_code": "NOPE"})
-
-    assert text.startswith("No suggested price for NOPE")
-
-
 def test_buy_plan_detail_keeps_colours_separate(db_session: Session):
     _sales_fixture(db_session)
     tools, sources = _tools(db_session)
@@ -257,14 +223,6 @@ def test_buy_plan_detail_keeps_colours_separate(db_session: Session):
     assert "Factory — A-1 Sandal: buy black" in text
     assert "Waiting black" in text and "free in the warehouse none" in text
     assert sources[-1].source_name == "get_wholesale_buy_plan_detail"
-
-
-def test_the_settings_tool_reports_the_selling_price_profit(db_session: Session):
-    tools, _ = _tools(db_session)
-
-    text = tools["get_app_settings"].invoke({"topic": "wholesale"})
-
-    assert "Selling price profit: 20% of the selling price (default)" in text
 
 
 def test_collection_priorities_put_money_older_than_30_days_first(db_session: Session):
@@ -353,23 +311,23 @@ def test_price_options_show_the_cost_each_profit_share_and_the_prices_in_use(
     branch = _sales_fixture(db_session)
     voucher = _voucher(
         db_session, branch.id, "Golden Factory", date(2026, 8, 20), price=60.0
-    )  # 360 a set
-    voucher.discount_kind, voucher.discount_value = "percent", 10  # 324 a set
+    )
+    voucher.discount_kind, voucher.discount_value = "percent", 10
     db_session.commit()
     tools, sources = _tools(db_session)
 
     text = tools["get_wholesale_price_options"].invoke({"stock_code": "a-1"})
 
     assert (
-        "it costs Ks 324 a set" in text and "no transport cost written down yet" in text
+        "it costs Ks 54 a pair" in text and "no transport cost written down yet" in text
     )
     assert (
-        "- 20%: Ks 410 a set" in text and "- 30%: Ks 470 a set" in text
-    )  # 324 / 0.8 = 405, 324 / 0.7 = 463, up to the next 10
-    assert "- 10%: Ks 360 a set" in text
+        "- 20%: Ks 70 a pair" in text and "- 30%: Ks 80 a pair" in text
+    )  # 54 / 0.8 = 67.5, 54 / 0.7 = 77.14, up to the next 10
+    assert "- 10%: Ks 60 a pair" in text
     assert (
-        "last quoted to a customer Ks 600 (46% profit)" in text
-    )  # 100 a pair = 600 a set; (600-324)/600
+        "last quoted to a customer Ks 100 a pair (46% profit)" in text
+    )  # (100-54)/100
     assert "A profit is a share of the selling price" in text
     assert sources[-1].route == "products"
 

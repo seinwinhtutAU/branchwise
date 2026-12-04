@@ -2,10 +2,12 @@
 // replacing its staged costs, and deleting it.
 
 import { apiBaseUrl, type Session } from "@renderer/lib/auth";
+import { fetchJson } from "@renderer/lib/queryClient";
 import { request } from "../shared/apiClient";
 import {
   type Receiving,
   type ReceivingCost,
+  type ReceivingItemAllocation,
   type ReceivingPackage,
 } from "./receivings";
 import { fromPairs, PAIRS_PER, type UnitConversions } from "../shared/units";
@@ -20,6 +22,7 @@ interface ReceivingItemWire {
   unit: Receiving["total_unit"];
   unit_conversions: UnitConversions;
   quantity_pairs: number;
+  allocations?: ReceivingItemAllocation[];
 }
 
 interface ReceivingPackageWire {
@@ -41,16 +44,19 @@ interface ReceivingCostWire {
   currency_code: string;
   original_amount: number | null;
   exchange_rate: number | null;
+  image_url?: string | null;
+  image_urls?: string[];
   note: string;
 }
 
 export interface ReceivingWire {
   receiving_id: string;
   receiving_no: string;
-  shipment_id: string;
+  shipment_id: string | null;
   stop_id: string | null;
-  shipment_no: string;
-  voucher_no: string;
+  shipment_no: string | null;
+  voucher_no: string | null;
+  supplier_id?: string | null;
   supplier_name: string;
   gate: string;
   received_on: string;
@@ -59,6 +65,7 @@ export interface ReceivingWire {
   total_unit: Receiving["total_unit"];
   packages: ReceivingPackageWire[];
   costs: ReceivingCostWire[];
+  version_id?: number;
 }
 
 export const RECEIVINGS_URL = `${apiBaseUrl}/api/wholesale/receivings`;
@@ -80,6 +87,7 @@ function packageFromWire(wire: ReceivingPackageWire): ReceivingPackage {
       quantity_pairs: item.quantity_pairs,
       unit: item.unit,
       unit_conversions: item.unit_conversions ?? PAIRS_PER,
+      allocations: item.allocations ?? [],
     })),
   };
 }
@@ -92,6 +100,7 @@ function receivingFromWire(wire: ReceivingWire): Receiving {
     stop_id: wire.stop_id,
     shipment_no: wire.shipment_no,
     voucher_no: wire.voucher_no,
+    supplier_id: wire.supplier_id ?? null,
     supplier_name: wire.supplier_name,
     gate: wire.gate,
     received_on: wire.received_on,
@@ -100,6 +109,7 @@ function receivingFromWire(wire: ReceivingWire): Receiving {
     total_unit: wire.total_unit,
     packages: wire.packages.map(packageFromWire),
     costs: wire.costs,
+    version_id: wire.version_id,
   };
 }
 
@@ -108,15 +118,17 @@ export function receivingsFromWire(wires: ReceivingWire[]): Receiving[] {
 }
 
 export interface NewReceivingInput {
-  shipment_id: string;
+  shipment_id?: string | null;
   /** The place on the route being counted; left out, the shipment's only gate. */
   stop_id?: string;
+  supplier_id?: string | null;
+  supplier_name?: string;
   gate: string;
   received_on: string;
   total_packages: number;
   total_quantity_pairs: number;
   total_unit: Receiving["total_unit"];
-  costs: ReceivingCost[];
+  costs?: ReceivingCost[];
 }
 
 function packageToWire(entry: ReceivingPackage): {
@@ -158,6 +170,8 @@ function costsToWire(costs: ReceivingCost[]): {
   amount: number;
   original_amount: number | null;
   exchange_rate: number | null;
+  image_url: string | null;
+  image_urls: string[];
   note: string;
 }[] {
   return costs.map(
@@ -170,6 +184,8 @@ function costsToWire(costs: ReceivingCost[]): {
       amount,
       original_amount,
       exchange_rate,
+      image_url,
+      image_urls,
       note,
     }) => ({
       cost_date,
@@ -180,9 +196,34 @@ function costsToWire(costs: ReceivingCost[]): {
       amount,
       original_amount: original_amount ?? null,
       exchange_rate: exchange_rate ?? null,
+      image_url: image_url ?? null,
+      image_urls: image_urls ?? (image_url ? [image_url] : []),
       note,
     }),
   );
+}
+
+export async function ensureDailyReceiving(
+  session: Session,
+  input: {
+    gate: string;
+    received_on: string;
+    total_packages?: number;
+  },
+): Promise<Receiving> {
+  const wire = await request<ReceivingWire>(
+    session,
+    "/api/wholesale/receivings/daily",
+    {
+      method: "POST",
+      body: {
+        gate: input.gate,
+        received_on: input.received_on,
+        total_packages: input.total_packages ?? 1,
+      },
+    },
+  );
+  return receivingFromWire(wire);
 }
 
 export async function createReceiving(
@@ -195,8 +236,10 @@ export async function createReceiving(
     {
       method: "POST",
       body: {
-        shipment_id: input.shipment_id,
+        shipment_id: input.shipment_id ?? null,
         stop_id: input.stop_id,
+        supplier_id: input.supplier_id ?? null,
+        supplier_name: input.supplier_name ?? "",
         gate: input.gate,
         received_on: input.received_on,
         total_packages: input.total_packages,
@@ -206,7 +249,7 @@ export async function createReceiving(
       },
     },
   );
-  if (input.costs.length > 0)
+  if (input.costs && input.costs.length > 0)
     await replaceReceivingCosts(session, wire.receiving_id, input.costs);
   return receivingFromWire(wire);
 }
@@ -221,7 +264,11 @@ export async function updateReceiving(
     | "total_packages"
     | "total_quantity_pairs"
     | "total_unit"
-  >,
+  > & {
+    version_id?: number;
+    supplier_id?: string | null;
+    supplier_name?: string;
+  },
 ): Promise<Receiving> {
   const wire = await request<ReceivingWire>(
     session,
@@ -251,6 +298,42 @@ export async function updateReceivingPackage(
   return receivingFromWire(wire);
 }
 
+export async function deleteReceivingPackage(
+  session: Session,
+  receivingId: string,
+  packageId: string,
+): Promise<Receiving> {
+  const wire = await request<ReceivingWire>(
+    session,
+    `/api/wholesale/receivings/${receivingId}/packages/${packageId}`,
+    { method: "DELETE" },
+  );
+  return receivingFromWire(wire);
+}
+
+export async function updateReceivingPackagesBatch(
+  session: Session,
+  receivingId: string,
+  entries: ReceivingPackage[],
+  versionId?: number,
+): Promise<Receiving> {
+  const wire = await request<ReceivingWire>(
+    session,
+    `/api/wholesale/receivings/${receivingId}/packages/batch`,
+    {
+      method: "PUT",
+      body: {
+        version_id: versionId,
+        packages: entries.map((entry) => ({
+          package_id: entry.package_id,
+          ...packageToWire(entry),
+        })),
+      },
+    },
+  );
+  return receivingFromWire(wire);
+}
+
 export async function replaceReceivingCosts(
   session: Session,
   receivingId: string,
@@ -270,5 +353,166 @@ export async function deleteReceiving(
 ): Promise<void> {
   await request<void>(session, `/api/wholesale/receivings/${receivingId}`, {
     method: "DELETE",
+  });
+}
+
+export interface ReceivingGateSummary {
+  gate: string;
+  receiving_count: number;
+  package_count: number;
+  opened_package_count: number;
+  total_pairs: number;
+  waiting_pairs: number;
+  last_received_on: string | null;
+}
+
+export interface ReceivingGatesSummaryResponse {
+  all_gates: {
+    gate_count: number;
+    receiving_count: number;
+    package_count: number;
+    opened_package_count: number;
+    total_pairs: number;
+    waiting_pairs: number;
+  };
+  gates: ReceivingGateSummary[];
+}
+
+export interface ReceivingProductMatchedVoucher {
+  voucher_id: string;
+  voucher_no: string;
+  supplier_name: string;
+  quantity_pairs: number;
+  is_manual: boolean;
+}
+
+export interface ReceivingProductSource {
+  receiving_id: string;
+  receiving_no: string;
+  package_id: string;
+  package_no: number;
+  item_id: string;
+  gate: string;
+  received_on: string;
+  supplier_name: string;
+  voucher_no: string | null;
+  quantity_pairs: number;
+  color_breakdown: string;
+  unit: Receiving["total_unit"];
+  unit_conversions: UnitConversions;
+  allocations: ReceivingItemAllocation[];
+  unmatched_pairs: number;
+}
+
+export interface ReceivingProductListRow {
+  stock_code: string;
+  description: string;
+  product_group: string;
+  inventory_groups: string[];
+  unit: Receiving["total_unit"];
+  unit_conversions: UnitConversions;
+  total_received_pairs: number;
+  color_breakdown: string;
+  matched_vouchers: ReceivingProductMatchedVoucher[];
+  unmatched_pairs: number;
+  in_warehouse_pairs: number;
+  waiting_at_gate_pairs: number;
+  warehouses: Array<{ location: string; quantity_pairs: number }>;
+  gates: string[];
+  sources: ReceivingProductSource[];
+}
+
+export interface PendingNeedProduct {
+  stock_code: string;
+  display_stock_code: string;
+  description: string;
+  product_group: string;
+  unit: Receiving["total_unit"];
+  unit_conversions: UnitConversions;
+  ordered_pairs: number;
+  received_pairs: number;
+  remaining_pairs: number;
+  gate_remaining_pairs: number;
+  remaining_colors?: Record<string, number>;
+}
+
+export interface ReceivingPendingNeeds {
+  product_count: number;
+  total_remaining_pairs: number;
+  gate_product_count: number;
+  gate_total_remaining_pairs: number;
+  products: PendingNeedProduct[];
+}
+
+export async function fetchReceivingPendingNeeds(
+  session: Session,
+  gate?: string | null,
+): Promise<ReceivingPendingNeeds> {
+  const qs = new URLSearchParams();
+  if (gate) qs.set("gate", gate);
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+  return fetchJson<ReceivingPendingNeeds>(
+    `${RECEIVINGS_URL}/pending-needs${suffix}`,
+    session,
+  );
+}
+
+export async function fetchReceivingGatesSummary(
+  session: Session,
+): Promise<ReceivingGatesSummaryResponse> {
+  return fetchJson<ReceivingGatesSummaryResponse>(
+    `${RECEIVINGS_URL}/gates-summary`,
+    session,
+  );
+}
+
+export async function fetchReceivingProductList(
+  session: Session,
+  params: {
+    gate?: string | null;
+    date_from?: string | null;
+    date_to?: string | null;
+    search?: string;
+  },
+): Promise<ReceivingProductListRow[]> {
+  const qs = new URLSearchParams();
+  if (params.gate) qs.set("gate", params.gate);
+  if (params.date_from) qs.set("date_from", params.date_from);
+  if (params.date_to) qs.set("date_to", params.date_to);
+  if (params.search?.trim()) qs.set("search", params.search.trim());
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+  return fetchJson<ReceivingProductListRow[]>(
+    `${RECEIVINGS_URL}/product-list${suffix}`,
+    session,
+  );
+}
+
+export async function reassignReceivingItemVoucher(
+  session: Session,
+  itemId: string,
+  voucherId: string | null,
+  quantityPairs?: number | null,
+): Promise<{ ok: boolean; receiving_item_id: string; voucher_id: string | null }> {
+  return request<{ ok: boolean; receiving_item_id: string; voucher_id: string | null }>(
+    session,
+    `/api/wholesale/receivings/items/${encodeURIComponent(itemId)}/allocation`,
+    {
+      method: "PUT",
+      body: {
+        voucher_id: voucherId,
+        ...(quantityPairs !== undefined && quantityPairs !== null
+          ? { quantity_pairs: quantityPairs }
+          : {}),
+      },
+    },
+  );
+}
+
+export async function correctReceivingAllocation(
+  session: Session, itemId: string, sourceAllocationId: string | null,
+  targetVoucherId: string, colors: Record<string, number>, reason: string,
+): Promise<void> {
+  await request(session, `/api/wholesale/receivings/items/${encodeURIComponent(itemId)}/allocation-corrections`, {
+    method: "POST", body: { source_allocation_id: sourceAllocationId, target_voucher_id: targetVoucherId, colors, reason },
   });
 }

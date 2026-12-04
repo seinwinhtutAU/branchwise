@@ -24,6 +24,7 @@ import { PAYMENT_LABELS, STATUS_LABELS } from "./types";
 
 const ORDER_STATUS_TONES: Record<OrderStatus, PillTone> = {
   waiting_for_stock: "neutral",
+  partly_ready: "warning",
   ready_to_deliver: "brand",
   partly_delivered: "brand",
   fulfilled: "success",
@@ -102,6 +103,7 @@ export function RowMenu({
   onAllocate,
   onDeliver,
   onCancel,
+  canCancel = true,
   className,
 }: {
   onOpen: () => void;
@@ -111,6 +113,7 @@ export function RowMenu({
   onAllocate?: () => void;
   onDeliver?: () => void;
   onCancel?: () => void;
+  canCancel?: boolean;
   className?: string;
 }): React.JSX.Element {
   const { open, setOpen, ref, toggle } = useDismissableMenu();
@@ -143,7 +146,7 @@ export function RowMenu({
           <>
             <MenuItem
               icon={<PencilIcon className="w-4 h-4" />}
-              label="Open order"
+              label="Open voucher"
               onClick={() => {
                 setOpen(false);
                 onOpen();
@@ -180,17 +183,26 @@ export function RowMenu({
               />
             )}
           </>
-          {onCancel && (
-            <MenuItem
-              icon={<CloseIcon className="w-4 h-4" />}
-              label="Cancel order"
-              danger
-              onClick={() => {
-                setOpen(false);
-                onCancel();
-              }}
-            />
-          )}
+          {onCancel &&
+            (canCancel ? (
+              <MenuItem
+                icon={<CloseIcon className="w-4 h-4" />}
+                label="Cancel order"
+                danger
+                onClick={() => {
+                  setOpen(false);
+                  onCancel();
+                }}
+              />
+            ) : (
+              <div
+                className="px-3.5 py-2 text-xs text-text-muted flex items-center gap-2 cursor-not-allowed opacity-60"
+                title="Cannot cancel order with delivered goods"
+              >
+                <CloseIcon className="w-4 h-4 text-text-muted" />
+                <span>Cancel order</span>
+              </div>
+            ))}
         </FloatingLayer>
       )}
     </div>

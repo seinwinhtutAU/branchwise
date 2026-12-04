@@ -18,10 +18,12 @@ import {
 import { PackageInput } from "./ShipmentBadges";
 import { PlaceKindPicker } from "./PlaceKindPicker";
 import {
+  NO_CAP,
   sentInTotal,
   type GateCount,
   type MapActions,
   type MapDelivery,
+  type RouteWarehouseNode,
 } from "./shipmentMapLayout";
 
 const CARD_WIDTH = 300;
@@ -39,6 +41,7 @@ export function ShipmentMapCard({
   anchorRadius,
   shipment,
   stop,
+  warehouseNode,
   mode,
   count,
   actions,
@@ -53,9 +56,10 @@ export function ShipmentMapCard({
   anchorRadius: number;
   shipment: Shipment;
   stop?: ShipmentStop;
+  warehouseNode?: RouteWarehouseNode;
   /** For a further road into `stop`: the place it leaves. */
   fromId?: string;
-  mode: "place" | "carrier";
+  mode: "place" | "carrier" | "warehouse";
   count?: GateCount;
   actions: MapActions;
   delivery?: MapDelivery;
@@ -71,20 +75,23 @@ export function ShipmentMapCard({
     ? !count && (!stop.is_gate || gateStops(shipment).length > 1)
     : false;
   const showPlaceActions = Boolean(stop && (!stop.is_gate || canRemove));
-  const receivingGateLocked = Boolean(count);
+  const receivingGateLocked = Boolean(count && count.receivedPairs > 0);
   const roadPackages = roadLink
     ? roadLink.packages_sent
     : (stop?.packages_sent ?? 0);
   const roadLimit = stop
     ? packagesAvailableOnRoad(shipment, stop, fromId ?? stop.parent_stop_id)
     : 0;
-  const title = isStart
-    ? `${shipment.carrier_name || "Carrier"} · ${formatDate(shipment.sent_on)}`
-    : mode === "carrier"
-      ? `Carried to ${stop?.stop_name ?? ""}`
-      : stop?.is_gate
-        ? "Receiving gate"
-        : (stop?.stop_name ?? "");
+  const title =
+    mode === "warehouse"
+      ? (warehouseNode?.location ?? "Warehouse")
+      : isStart
+        ? `${shipment.carrier_name || "Carrier"} · ${formatDate(shipment.sent_on)}`
+        : mode === "carrier"
+          ? `Carried to ${stop?.stop_name ?? ""}`
+          : stop?.is_gate
+            ? "Receiving gate"
+            : (stop?.stop_name ?? "");
   const link =
     "nodrag text-left text-xs font-semibold text-brand hover:underline";
   const cardRef = useRef<HTMLDivElement>(null);
@@ -132,7 +139,7 @@ export function ShipmentMapCard({
     setPlace((now) =>
       now && now.left === next.left && now.top === next.top ? now : next,
     );
-  });
+  }, [origin, anchorX, anchorTop, anchorRadius]);
   return (
     <div
       ref={cardRef}
@@ -144,7 +151,7 @@ export function ShipmentMapCard({
         width: CARD_WIDTH,
         visibility: place ? "visible" : "hidden",
       }}
-      className="fixed z-50 rounded-xl border border-brand/50 bg-bg-base p-4 shadow-md"
+      className="fixed z-50 max-h-[75vh] overflow-y-auto rounded-xl border border-border bg-bg-base p-4 shadow-md"
     >
       <div className="mb-2 flex items-center justify-between gap-2">
         <span className="truncate text-base font-semibold text-text-primary">
@@ -277,14 +284,33 @@ export function ShipmentMapCard({
             )}
           </>
         )}
+        {mode === "warehouse" && warehouseNode && (
+          <div className="space-y-2 text-xs">
+            <div className="flex items-center justify-between text-text-secondary">
+              <span className="font-medium">Stocked in warehouse</span>
+              <span className="font-mono font-bold text-text-primary">
+                {formatSets(warehouseNode.quantityPairs)}
+              </span>
+            </div>
+            {warehouseNode.movedOn && (
+              <div className="flex items-center justify-between text-text-secondary">
+                <span>Moved on</span>
+                <span className="font-mono">{formatDate(warehouseNode.movedOn)}</span>
+              </div>
+            )}
+            <p className="text-[11px] text-text-muted">
+              Derived automatically from Gate to Warehouse stock transfers.
+            </p>
+          </div>
+        )}
         {mode === "place" && stop && (
           <>
-            {count ? (
+            {count && count.receivedPairs > 0 ? (
               <>
                 <div className="flex items-center justify-between text-xs text-text-secondary">
-                  <span className="font-medium">Counted</span>
+                  <span className="font-medium">Received</span>
                   <span className="font-semibold tabular-nums text-text-primary">
-                    {count.counted} of {count.total}
+                    {formatSets(count.receivedPairs, count.unitConversions)}
                   </span>
                 </div>
                 <p className="text-xs text-text-muted">
@@ -299,7 +325,7 @@ export function ShipmentMapCard({
                       onClose();
                     }}
                   >
-                    Go to receiving gate
+                    Go to receiving
                   </button>
                 )}
               </>
@@ -313,7 +339,7 @@ export function ShipmentMapCard({
                     <PackageInput
                       label={`Packages arrived at ${stop.stop_name}`}
                       value={stop.packages_received}
-                      max={sentInTotal(stop)}
+                      max={stop.is_gate ? NO_CAP : sentInTotal(stop)}
                       className={COMPACT_NUMBER_INPUT}
                       onChange={(next) =>
                         actions.onStopArrived(stop.stop_id, next)
@@ -326,7 +352,7 @@ export function ShipmentMapCard({
                 </div>
               </div>
             )}
-            {!count && !stop.is_gate && (
+            {!(count && count.receivedPairs > 0) && !stop.is_gate && (
               <PackageChangeControl
                 shipment={shipment}
                 stop={stop}
@@ -365,6 +391,7 @@ export function ShipmentMapCard({
                 Place
               </span>
               <PlaceInput
+                role={stop.is_gate ? "gate" : "stop"}
                 label="Place"
                 bare
                 size="sm"

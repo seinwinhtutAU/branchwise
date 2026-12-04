@@ -105,6 +105,7 @@ export type DataTableFilter<T> =
 interface ServerPage<T> {
   rows: T[];
   total: number;
+  facets?: Record<string, string[]>;
 }
 
 interface Props<T extends object> {
@@ -881,8 +882,11 @@ export function SimpleDataTable<T extends object>({
       )}
 
       {selectFilters.map((filter) => {
+        const serverFacets = (data as ServerPage<T> | null)?.facets;
         const options =
-          filter.options ?? (rows ? distinctValues(rows, filter.key) : []);
+          filter.options ??
+          serverFacets?.[String(filter.key)] ??
+          (rows ? distinctValues(rows, filter.key) : []);
         if (options.length <= 1 && !filter.options) return null;
         const val = selectValues[String(filter.key)] ?? "";
         const pluralLabel =

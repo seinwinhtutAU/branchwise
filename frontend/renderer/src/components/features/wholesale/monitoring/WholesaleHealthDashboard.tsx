@@ -1,6 +1,7 @@
 import type { Session } from "@renderer/lib/auth";
 import { useToast } from "@renderer/lib/useToast";
 import { useUrlQuery } from "@renderer/lib/queryClient";
+import { request } from "../shared/apiClient";
 import { RefreshingHint } from "@renderer/components/features/dashboard/shared";
 import {
   HealthDimensionCard,
@@ -11,7 +12,6 @@ import { STATUS_META } from "@renderer/components/features/dashboard/helpers";
 import { cn } from "@renderer/lib/utils";
 import { DashboardError, DashboardLoading } from "./dashboardParts";
 import {
-  WHOLESALE_HEALTH_WEIGHTS_URL,
   dashboardTabUrl,
   type DashboardWindow,
   type HealthDimension,
@@ -104,24 +104,20 @@ export function WholesaleHealthDashboard({
     dimensions: data?.dimensions ?? [],
     save: async (draft) => {
       try {
-        const response = await fetch(WHOLESALE_HEALTH_WEIGHTS_URL, {
+        await request(session, "/api/wholesale/dashboard/health/weights", {
           method: "PUT",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer ${session.access_token}`,
-          },
-          body: JSON.stringify(draft),
+          body: draft,
         });
-        if (!response.ok) {
-          const detail = await response.json().catch(() => null);
-          showToast("error", detail?.detail ?? "Couldn't save the weights.");
-          return false;
-        }
         await reload();
         showToast("success", "Weights saved.");
         return true;
-      } catch {
-        showToast("error", "Could not save weights. Please check your connection and try again.");
+      } catch (err) {
+        showToast(
+          "error",
+          err instanceof Error
+            ? err.message
+            : "Could not save weights. Please check your connection and try again.",
+        );
         return false;
       }
     },

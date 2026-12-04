@@ -13,8 +13,8 @@ import {
   type PaymentStatus,
 } from "../shared/shared";
 import { type Payment } from "../orders/customerOrders";
+import { type ReceivingCost } from "../receiving/receivings";
 import { pricedAmount, type Unit, type UnitConversions } from "../shared/units";
-import { type ProductGroup } from "../shared/products";
 
 /** The ERD's supplier_voucher.receiving_status. Worked out from the quantities rather
  *  than stored, so it can never disagree with the numbers beside it. */
@@ -29,10 +29,17 @@ export const RECEIVING_STATUSES: ReceivingStatus[] = [
 export interface SupplierVoucherLine {
   voucher_line_id: string;
   stock_code: string;
+  /** The supplier-facing code; stock_code remains the canonical inventory key. */
+  display_stock_code?: string;
   /** What the product actually is, so a line reads as a shoe and not as a code. */
   description: string;
-  /** Man, lady or child — the range the business thinks in. */
-  product_group: ProductGroup;
+  /** Shared inventory group selected for this specific voucher line. */
+  product_group: string;
+  /** Groups selected for this document line; old rows fall back to product_group. */
+  inventory_groups?: string[];
+  product_groups?: string[];
+  /** Catalog-only edits staged inside the Product popup; never sent on the voucher line. */
+  product_stock_aliases?: string[];
   /** Colors and their counts as staff write them, e.g. "black10,pink10". */
   color_breakdown: string;
   /** The unit the colors were written in. */
@@ -60,6 +67,21 @@ export interface SupplierVoucherLine {
   /** The exchange rate this line was saved at — a fixed snapshot, only present for a
    *  non-MMK currency_code. Never re-derived from "today's" rate after saving. */
   exchange_rate?: number | null;
+  customer_id?: string | null;
+  /** Blank = company stock; otherwise the customer this line is for. */
+  customer_name?: string;
+  /** Kyat selling unit price (0 if not set yet). */
+  selling_price?: number;
+  selling_currency_code?: string;
+  original_selling_price?: number | null;
+  selling_exchange_rate?: number | null;
+  /** Actual pairs delivered to the customer. */
+  delivered_quantity_pairs?: number;
+  /** Pairs & per-color pairs consumed from this Company Stock line without mutating it. */
+  unassigned_consumed_pairs?: number;
+  unassigned_consumed_colors?: Record<string, number>;
+  /** When true, allows delivering/confirming even if color counts do not match strictly. */
+  color_override?: boolean;
 }
 
 /** The ERD's payment_account for this voucher — what we owe the supplier for it. What
@@ -71,10 +93,44 @@ interface VoucherPayment {
 
 /** Everything paid to the supplier against this voucher so far. */
 export function paidAmount(voucher: SupplierVoucher): number {
-  return voucher.payment.payments.reduce(
-    (sum, payment) => sum + payment.amount,
+  return voucher.payment.payments
+    .filter((p) => (p.direction ?? "supplier") !== "customer")
+    .reduce((sum, payment) => sum + payment.amount, 0);
+}
+
+/** Everything collected from customers against this voucher so far. */
+export function customerPaidAmount(voucher: SupplierVoucher): number {
+  return voucher.payment.payments
+    .filter((p) => p.direction === "customer")
+    .reduce((sum, payment) => sum + payment.amount, 0);
+}
+
+/** Total selling amount across all voucher lines. */
+export function voucherCustomerTotal(voucher: SupplierVoucher): number {
+  if (typeof voucher.customer_total_amount === "number") {
+    return voucher.customer_total_amount;
+  }
+  return voucher.lines.reduce(
+    (sum, line) =>
+      sum +
+      pricedAmount(
+        line.quantity_pairs,
+        line.unit,
+        line.selling_price ?? 0,
+        line.unit_conversions,
+      ),
     0,
   );
+}
+
+/** Remaining amount to collect from customers on this voucher. */
+export function voucherCustomerBalance(voucher: SupplierVoucher): number {
+  if (typeof voucher.customer_balance_due === "number") {
+    return voucher.customer_balance_due;
+  }
+  const total = voucherCustomerTotal(voucher);
+  const paid = customerPaidAmount(voucher);
+  return Math.max(0, total - paid);
 }
 
 /** A voucher as the business holds it. `received_quantity_pairs` is not typed by anyone: it is what
@@ -84,6 +140,7 @@ export interface SupplierVoucher {
   voucher_id: string;
   /** Our own reference for the voucher. */
   voucher_no: string;
+  supplier_id?: string | null;
   supplier_name: string;
   voucher_date: string;
   /** How many packages the supplier says it is sending. */
@@ -91,6 +148,8 @@ export interface SupplierVoucher {
   carrier_name: string;
   /** Where the goods are expected to arrive; known when the order is placed. */
   receiving_gate?: string;
+  /** A free-form note for this voucher's ordered items. */
+  note?: string;
   total_quantity_pairs: number;
   received_quantity_pairs: number;
   lost_quantity_pairs?: number;
@@ -100,6 +159,9 @@ export interface SupplierVoucher {
   to_count_pairs?: number;
   payment: VoucherPayment;
   lines: SupplierVoucherLine[];
+  costs?: ReceivingCost[];
+  photo_urls?: string[];
+  cover_photo_url?: string | null;
   status?: string;
   allowed_actions?: string[];
   version_id?: number;
@@ -115,6 +177,9 @@ export interface SupplierVoucher {
   total_amount?: number;
   paid_amount?: number;
   balance_due?: number;
+  customer_total_amount?: number;
+  customer_paid_amount?: number;
+  customer_balance_due?: number;
 }
 
 export type DiscountKind = "none" | "amount" | "percent" | "baht";
@@ -204,8 +269,8 @@ export type VoucherStage =
   | "On the way"
   | "At receiving gate"
   | "Counted at receiving"
-  | "Partly moved to warehouse"
-  | "Moved to warehouse";
+  | "Partly stocked in warehouse"
+  | "Stocked in warehouse";
 
 /** The part of a stock transfer the stage needs: which voucher, where to, how much, counted yet. */
 interface MoveSummary {
@@ -254,11 +319,11 @@ function uncountedPairs(moves: MoveSummary[]): number {
   );
 }
 
-/** The stage of a voucher, from the counts and from what was moved on.
- *  "Moved to warehouse" means everything counted is settled in a warehouse: moved on and counted
+/** The stage of a voucher, from the counts and from what was stocked.
+ *  "Stocked in warehouse" means everything counted is settled in a warehouse: moved on and counted
  *  there, or counted at a gate that is itself a warehouse. "Counted at receiving" and "Partly
- *  moved to warehouse" still have something to move, or to count after a move. A voucher that
- *  does not say how much is left to move (an old copy) is never called Moved to warehouse: that
+ *  stocked in warehouse" still have something to move, or to count after a move. A voucher that
+ *  does not say how much is left to move (an old copy) is never called Stocked in warehouse: that
  *  needs the figures to prove it. */
 export function voucherStage(
   voucher: SupplierVoucher,
@@ -279,10 +344,11 @@ export function voucherStage(
       (voucher.to_move_pairs ?? 0) === 0 &&
       (voucher.to_count_pairs ?? 0) === 0 &&
       uncountedPairs(moves) === 0;
-    if (settled && voucher.received_quantity_pairs > 0) return "Moved to warehouse";
-    return anyMoved ? "Partly moved to warehouse" : "Counted at receiving";
+    if (settled && voucher.received_quantity_pairs > 0)
+      return "Stocked in warehouse";
+    return anyMoved ? "Partly stocked in warehouse" : "Counted at receiving";
   }
-  if (anyMoved) return "Partly moved to warehouse";
+  if (anyMoved) return "Partly stocked in warehouse";
   const reachedGate = shipments.some(
     (shipment) => shipment.final_received_packages > 0,
   );

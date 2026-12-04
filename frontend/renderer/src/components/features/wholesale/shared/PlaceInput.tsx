@@ -1,165 +1,122 @@
 import React, { useMemo } from "react";
 import { useToast } from "@renderer/lib/useToast";
-import { SettingsIcon } from "@renderer/components/ui/icons";
-import { NamedInput } from "./NamedInput";
 import { SuggestInput, type SuggestionEntry } from "./formFields";
 import {
   addToList,
-  setPlaceWarehouse,
   useNameList,
+  useReceivingPlaces,
+  useRoutePlaces,
   useWarehousePlaces,
 } from "../masterData/masterData";
+
+export type PlaceRole = "stop" | "gate" | "warehouse";
 
 export interface PlaceInputProps
   extends Omit<
     React.ComponentProps<typeof SuggestInput>,
     "suggestions" | "onAddNew" | "addLabel"
   > {
-  /** When true, this picker targets warehouses, with smart in-place upgrading of existing places */
-  asWarehouse?: boolean;
-  /** Current receiving gate location, shown as a selectable destination option for self-transfers */
-  gateLocation?: string;
-  /** Callback to open the full place-as-warehouse management dialog */
-  onManagePlaces?: () => void;
+  /** Restrict suggestions to places marked with this role (multi-role places appear in each). */
+  role?: PlaceRole;
   /** Custom extra action rendered to the right of the input label */
   headerAction?: React.ReactNode;
   /** Names left out of choices */
   exclude?: string[];
-  /** Shows these names first */
+  /** Shows these names first in recency order before the remaining places */
   prioritize?: readonly string[];
-  /** Extra fields for creating a new named entity */
-  addExtra?: { is_warehouse?: boolean };
+  /** Optional extra names to offer alongside saved places */
+  alsoSuggest?: readonly string[];
+  /** Custom badge shown next to prioritized entries (optional) */
+  prioritizeBadge?: string;
   /** Custom label for adding a new place */
   addLabel?: string;
 }
 
 /**
- * A box for picking a place (receiving gate, stop, or warehouse).
- * When `asWarehouse` is true, it shows only warehouses and the current gate by default,
- * while allowing non-warehouse places to be upgraded in-place with a single click,
- * and linking to the place-warehouse management modal.
+ * Unified picker for any physical place (route stop, receiving gate, or warehouse destination).
+ * All places live in one shared directory without permanent Gate vs Warehouse classification;
+ * contextual `prioritize` hints float recently used places for the current role to the top.
  */
 export function PlaceInput({
-  asWarehouse = false,
-  gateLocation,
-  onManagePlaces,
+  role,
   headerAction,
   exclude,
   prioritize,
+  alsoSuggest,
+  prioritizeBadge,
   addLabel,
   footer,
   label,
-  ...props
+  value,
+  onChange,
+  ...restProps
 }: PlaceInputProps): React.JSX.Element {
   const showToast = useToast();
   const allPlaces = useNameList("places");
+  const routePlaces = useRoutePlaces();
+  const receivingPlaces = useReceivingPlaces();
   const warehousePlaces = useWarehousePlaces();
 
-  if (!asWarehouse) {
-    return (
-      <NamedInput
-        {...props}
-        label={label}
-        list="places"
-        noun="place"
-        exclude={exclude}
-        prioritize={prioritize}
-        addExtra={props.addExtra}
-      />
-    );
-  }
-
-  const query = (props.value ?? "").trim().toLowerCase();
-  const warehouseSet = useMemo(
-    () => new Set(warehousePlaces.map((name) => name.toLowerCase())),
-    [warehousePlaces],
-  );
+  const rolePlaces = useMemo(() => {
+    if (role === "gate") return receivingPlaces;
+    if (role === "warehouse") return warehousePlaces;
+    if (role === "stop") return routePlaces;
+    return allPlaces;
+  }, [role, allPlaces, routePlaces, receivingPlaces, warehousePlaces]);
 
   const suggestions: SuggestionEntry[] = useMemo(() => {
-    const list: SuggestionEntry[] = [];
-    const gateNormalized = gateLocation?.trim().toLowerCase();
-
-    // 1. Current gate option (if provided)
-    if (gateLocation) {
-      list.push({
-        value: gateLocation,
-        badge: "Current gate",
-      });
+    const excludeSet = new Set(
+      (exclude ?? []).map((name) => name.trim().toLowerCase()),
+    );
+    const byLower = new Map<string, string>();
+    for (const raw of rolePlaces) {
+      const clean = raw.trim();
+      const low = clean.toLowerCase();
+      if (!clean || excludeSet.has(low) || byLower.has(low)) continue;
+      byLower.set(low, clean);
     }
 
-    // 2. Warehouses (excluding gateLocation if already added above)
-    for (const name of warehousePlaces) {
-      if (gateNormalized && name.trim().toLowerCase() === gateNormalized) {
-        continue;
-      }
-      if (exclude?.includes(name)) continue;
-      list.push(name);
+    const seen = new Set<string>();
+    const entries: SuggestionEntry[] = [];
+
+    for (const raw of prioritize ?? []) {
+      const clean = raw.trim();
+      const low = clean.toLowerCase();
+      if (!clean || excludeSet.has(low) || seen.has(low)) continue;
+      if (role && !byLower.has(low)) continue;
+      seen.add(low);
+      const canonical = byLower.get(low) ?? clean;
+      entries.push(
+        prioritizeBadge
+          ? { value: canonical, badge: prioritizeBadge }
+          : canonical,
+      );
     }
 
-    // 3. When the user types a query, also offer matching non-warehouse places with upgrade badge
-    if (query !== "") {
-      for (const name of allPlaces) {
-        const norm = name.trim().toLowerCase();
-        if (norm === gateNormalized) continue;
-        if (warehouseSet.has(norm)) continue;
-        if (exclude?.includes(name)) continue;
-        if (norm.includes(query)) {
-          list.push({
-            value: name,
-            badge: "⚡ Set as warehouse",
-            onSelect: () => {
-              void setPlaceWarehouse(name, true)
-                .then(() => {
-                  showToast("success", `Marked “${name}” as warehouse.`);
-                  props.onChange(name);
-                })
-                .catch((err) => {
-                  showToast(
-                    "error",
-                    err instanceof Error ? err.message : "Could not update place.",
-                  );
-                });
-            },
-          });
-        }
-      }
+    for (const raw of alsoSuggest ?? []) {
+      const clean = raw.trim();
+      const low = clean.toLowerCase();
+      if (!clean || excludeSet.has(low) || seen.has(low)) continue;
+      if (role && !byLower.has(low)) continue;
+      seen.add(low);
+      entries.push(byLower.get(low) ?? clean);
     }
 
-    return list;
-  }, [
-    gateLocation,
-    warehousePlaces,
-    allPlaces,
-    query,
-    warehouseSet,
-    exclude,
-    props.onChange,
-    showToast,
-  ]);
+    for (const [, clean] of byLower) {
+      const low = clean.toLowerCase();
+      if (seen.has(low)) continue;
+      seen.add(low);
+      entries.push(clean);
+    }
+
+    return entries;
+  }, [rolePlaces, role, exclude, prioritize, alsoSuggest, prioritizeBadge]);
 
   const resolvedLabel = label ? (
-    headerAction || onManagePlaces ? (
-      <span className="flex items-center justify-between w-full">
+    headerAction ? (
+      <span className="flex w-full items-center justify-between">
         <span>{label}</span>
-        {headerAction ?? (
-          <button
-            type="button"
-            onMouseDown={(e) => {
-              e.preventDefault();
-              e.stopPropagation();
-              onManagePlaces?.();
-            }}
-            onClick={(e) => {
-              e.preventDefault();
-              e.stopPropagation();
-              onManagePlaces?.();
-            }}
-            className="text-[11px] font-normal text-brand hover:underline inline-flex items-center gap-1 cursor-pointer"
-          >
-            <SettingsIcon className="h-3 w-3" />
-            <span>Mark place as warehouse</span>
-          </button>
-        )}
+        {headerAction}
       </span>
     ) : (
       label
@@ -168,20 +125,27 @@ export function PlaceInput({
 
   return (
     <SuggestInput
-      {...props}
+      {...restProps}
+      value={value}
+      onChange={onChange}
       label={resolvedLabel}
       suggestions={suggestions}
-      addLabel={addLabel ?? "Add new warehouse"}
+      revertOnCancel
+      addLabel={addLabel ?? "Add new place"}
       onAddNew={async (name) => {
         try {
-          const added = await addToList("places", name, { is_warehouse: true });
-          showToast("success", `Created warehouse “${added}”.`);
-          props.onChange(added);
+          const added = await addToList("places", name, {
+            is_route_place: role === "stop" || !role,
+            is_receiving_gate: role === "gate",
+            is_warehouse: role === "warehouse",
+          });
+          showToast("success", `Added place “${added}”.`);
+          onChange(added);
           return added;
         } catch (err: unknown) {
           showToast(
             "error",
-            err instanceof Error ? err.message : "Could not add warehouse.",
+            err instanceof Error ? err.message : "Could not add place.",
           );
           throw err;
         }

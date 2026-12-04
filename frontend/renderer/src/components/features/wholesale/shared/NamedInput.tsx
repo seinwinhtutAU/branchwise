@@ -6,29 +6,7 @@ import {
   type NameList,
 } from "../masterData/masterData";
 import { SuggestInput } from "./formFields";
-
-/** Keeps only the names explicitly allowed, without changing their saved spelling or order. */
-export function limitSuggestions(
-  names: readonly string[],
-  include?: readonly string[],
-): string[] {
-  if (!include) return [...names];
-  const allowed = new Set(include.map((name) => name.toLowerCase()));
-  return names.filter((name) => allowed.has(name.toLowerCase()));
-}
-
-/** Places prioritized names first without dropping the rest. */
-export function orderSuggestions(
-  names: readonly string[],
-  prioritize?: readonly string[],
-): string[] {
-  if (!prioritize || prioritize.length === 0) return [...names];
-  const prioSet = new Set(prioritize.map((name) => name.toLowerCase()));
-  return [
-    ...names.filter((name) => prioSet.has(name.toLowerCase())),
-    ...names.filter((name) => !prioSet.has(name.toLowerCase())),
-  ];
-}
+import { limitSuggestions, orderSuggestions } from "./namedInputHelpers";
 
 /**
  * A box for a name taken from one of the lists (places, suppliers,
@@ -46,6 +24,8 @@ export function NamedInput({
   allowNew = true,
   addLabel,
   onAddNew,
+  confirmOnClose = true,
+  revertOnCancel = true,
   ...rest
 }: Omit<
   React.ComponentProps<typeof SuggestInput>,
@@ -70,6 +50,10 @@ export function NamedInput({
   addLabel?: string;
   /** Handles a newly typed value without using the usual master-data list action. */
   onAddNew?: (name: string) => void;
+  /** Whether to prompt user to add on close if unadded. Defaults to true. */
+  confirmOnClose?: boolean;
+  /** Whether to clear the input if a typed value is not added to master data. Defaults to true. */
+  revertOnCancel?: boolean;
 }): React.JSX.Element {
   const showToast = useToast();
   const names = useNameList(list);
@@ -95,6 +79,9 @@ export function NamedInput({
     <SuggestInput
       {...rest}
       suggestions={choices}
+      noun={noun}
+      confirmOnClose={confirmOnClose}
+      revertOnCancel={revertOnCancel}
       addLabel={addLabel ?? `Add new ${noun}`}
       onAddNew={
         allowNew

@@ -155,9 +155,6 @@ export function PeriodSummary({
           >
             Period performance
           </h2>
-          <p className="text-xs text-text-muted">
-            Revenue, cost, and customer activity for the selected period.
-          </p>
         </div>
       </div>
       <div className="grid grid-cols-1 gap-3 lg:grid-cols-3">

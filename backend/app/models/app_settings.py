@@ -40,9 +40,6 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     # changing this later never rewrites a historical amount. Empty by default — there
     # is no safe placeholder rate, so a currency has no prefill until an admin sets one.
     "today_exchange_rates": {},
-    # The profit the wholesale order form adds on top of a product's cost when it suggests a selling
-    # price: a percentage of the selling price ("percent") or a Kyat amount on every set ("amount").
-    "wholesale_profit": {"kind": "percent", "value": 20},
     # Purchasing / Reorder target buffer stock months per ABC classification tier.
     # A-tier (core fast-movers): higher buffer (e.g. 3.0 months) to prevent out-of-stock.
     # B-tier (mid-tier steady sellers): moderate buffer (e.g. 2.5 months).

@@ -55,20 +55,20 @@ def branch_name(db: Session, branch_id: str | None) -> str | None:
 
 
 def list_retail_branches(db: Session) -> Query:
-    """Branches with no wholesale-role user assigned, ordered by name.
+    """Branches not assigned to wholesale-only or grocery-only users, ordered by name.
 
-    Wholesale never has sales/inventory/purchase data — it runs its own separate
-    workflow (customer orders / factory vouchers) — so it shouldn't appear in an
-    import branch picker or an import-freshness report. Identified by the
-    assigned user's role rather than by branch name, since names are just a
-    display label that can be renamed freely (e.g. "Retail 1" became
-    "BranchAlpha") and shouldn't be relied on to mean anything structurally.
+    Wholesale and Grocery run their own workflows rather than Retail's imported
+    sales/inventory/purchase pipeline, so they should not appear in Retail branch
+    pickers, Health comparisons, Business Alerts, or Import Health reports.
     """
-    wholesale_branch_ids = (
+    non_retail_branch_ids = (
         db.query(User.branch_id)
-        .filter(User.role == UserRole.WHOLESALE, User.branch_id.isnot(None))
+        .filter(
+            User.role.in_((UserRole.WHOLESALE, UserRole.GROCERY_USER, UserRole.GROCERY)),
+            User.branch_id.isnot(None),
+        )
     )
-    return db.query(Branch).filter(~Branch.id.in_(wholesale_branch_ids)).order_by(Branch.name)
+    return db.query(Branch).filter(~Branch.id.in_(non_retail_branch_ids)).order_by(Branch.name)
 
 
 def list_wholesale_branches(db: Session) -> Query:

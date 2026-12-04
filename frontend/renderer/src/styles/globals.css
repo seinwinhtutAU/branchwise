@@ -624,10 +624,6 @@
    only for the border-thickness tweak below, so Wholesale's bordered cards and controls
    still read with a clearer edge than retail's hairlines. Directional separators such as
    border-b remain one pixel so internal rows stay quiet. */
-.workspace-wholesale .border {
-  border-width: 1.5px;
-}
-
 .workspace-wholesale input.border,
 .workspace-wholesale textarea.border,
 .workspace-wholesale select.border {
@@ -783,6 +779,48 @@ body {
   -webkit-user-select: none;
 }
 
+html,
+body,
+button,
+a,
+input,
+select,
+[role="button"] {
+  -webkit-tap-highlight-color: transparent;
+}
+
+@media (max-width: 768px) {
+  html {
+    /* Fluid responsive typography scaled above browser default 16px:
+       - 360px - 375px small phones: ~16.5px
+       - 390px - 393px standard phones: ~17.2px
+       - 414px - 430px Pro Max / Plus: ~18.2px - 18.5px
+    */
+    font-size: clamp(16.5px, 4.4vw, 18.5px);
+  }
+  body {
+    font-size: 1rem;
+  }
+  input,
+  textarea,
+  select {
+    font-size: max(16px, 1rem);
+  }
+  input[type="date"] {
+    position: relative;
+    -webkit-appearance: none;
+    appearance: none;
+  }
+  input[type="date"]::-webkit-calendar-picker-indicator {
+    opacity: 0;
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    cursor: pointer;
+  }
+}
+
 /* Prevent accidental text selection across UI chrome (desktop feel) */
 button,
 nav,
@@ -815,6 +853,17 @@ pre,
 
 .app-no-drag {
   -webkit-app-region: no-drag;
+}
+
+/* Utility to hide scrollbars completely (Mobile filter strips, horizontal pills) */
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
 }
 
 /* Desktop overlay scrollbar (replaces chunky browser scrollbars on Windows & Mac) */
@@ -917,3 +966,81 @@ body[data-explain-mode="on"] th[data-explain-selected] {
     animation: none;
   }
 }
+
+/* Print Document Styles */
+@media print {
+  @page {
+    size: A4 portrait;
+    margin: 12mm 14mm;
+  }
+
+  html,
+  body {
+    height: auto !important;
+    min-height: 0 !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+    color: #111827 !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  /* Hide normal app layout when printing */
+  #root {
+    display: none !important;
+  }
+
+  /* Any component marked with no-print */
+  .no-print,
+  .no-print * {
+    display: none !important;
+  }
+
+  /* Unconstrain print portal wrapper and eliminate any outer background or margins */
+  .print-portal-root,
+  .print-viewport,
+  .print-modal-container {
+    position: static !important;
+    display: block !important;
+    width: 100% !important;
+    height: auto !important;
+    min-height: 0 !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    border: none !important;
+    box-shadow: none !important;
+    backdrop-filter: none !important;
+    z-index: auto !important;
+  }
+
+  .print-document-sheet {
+    box-shadow: none !important;
+    border: none !important;
+    border-radius: 0 !important;
+    max-width: 100% !important;
+    width: 100% !important;
+    min-height: 0 !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    background: #ffffff !important;
+    color: #111827 !important;
+  }
+
+  table {
+    page-break-inside: auto;
+    width: 100% !important;
+  }
+  tr {
+    page-break-inside: avoid;
+    page-break-after: auto;
+  }
+  thead {
+    display: table-header-group;
+  }
+  tfoot {
+    display: table-footer-group;
+  }
+}
+

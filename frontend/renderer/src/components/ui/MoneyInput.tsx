@@ -87,7 +87,19 @@ export const MoneyInput = forwardRef<HTMLInputElement, MoneyInputProps>(
             {required && <span className="ml-0.5 text-error">*</span>}
           </label>
         )}
-        <div className="relative">
+        <div
+          className={cn(
+            "flex items-center gap-1.5 w-full rounded-lg border bg-bg-base",
+            size === "sm" ? "h-8 px-2.5" : "h-10 px-3",
+            "transition-all duration-150",
+            "focus-within:border-brand focus-within:ring-[3px] focus-within:ring-brand/20",
+            disabled && "opacity-50 cursor-not-allowed bg-bg-subtle",
+            error
+              ? "border-error focus-within:border-error focus-within:ring-error/20"
+              : "border-border hover:border-border-strong",
+            className,
+          )}
+        >
           <input
             ref={ref}
             id={inputId}
@@ -104,18 +116,13 @@ export const MoneyInput = forwardRef<HTMLInputElement, MoneyInputProps>(
             disabled={disabled}
             required={required}
             className={cn(
-              "w-full rounded-lg border bg-bg-base text-text-primary tabular-nums font-mono text-right",
+              "h-full w-full min-w-0 flex-1 bg-transparent text-text-primary tabular-nums font-mono text-right",
               size === "sm"
-                ? cn("h-8 pl-2.5 pr-8", compact ? "text-[13px]" : "text-xs")
-                : "h-10 pl-3 pr-10 text-sm",
-              "placeholder:text-text-muted",
-              "transition-all duration-150",
-              "focus:outline-none focus:border-brand focus:ring-[3px] focus:ring-brand/20",
-              "disabled:opacity-50 disabled:cursor-not-allowed disabled:bg-bg-subtle",
-              error
-                ? "border-error focus:border-error focus:ring-error/20"
-                : "border-border hover:border-border-strong",
-              className,
+                ? compact
+                  ? "text-[13px]"
+                  : "text-xs"
+                : "text-sm",
+              "placeholder:text-text-muted focus:outline-none disabled:cursor-not-allowed",
             )}
             aria-invalid={!!error}
             {...props}
@@ -123,8 +130,8 @@ export const MoneyInput = forwardRef<HTMLInputElement, MoneyInputProps>(
           {currency && (
             <span
               className={cn(
-                "absolute top-1/2 -translate-y-1/2 text-text-muted pointer-events-none select-none font-medium",
-                size === "sm" ? "right-2 text-xs" : "right-3 text-sm",
+                "shrink-0 text-text-muted pointer-events-none select-none font-medium",
+                size === "sm" ? "text-xs" : "text-sm",
               )}
             >
               {currency}

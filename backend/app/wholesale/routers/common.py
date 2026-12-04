@@ -22,6 +22,14 @@ def require_wholesale(user: User) -> None:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "This account cannot use the wholesale workspace")
 
 
+def require_wholesale_admin(user: User) -> None:
+    if user.role not in (UserRole.ADMIN, UserRole.DEVELOPMENT):
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN,
+            "Only administrators can permanently delete records with their history",
+        )
+
+
 def paginate(rows: list, page: int, page_size: int, response: Response) -> list:
     """Slices an already-filtered, in-memory list of rows to one page, and reports the
     pre-slice count via X-Total-Count so the client can render pagination controls."""
@@ -41,15 +49,15 @@ def resolve_window(
     (`period=monthly`), or a custom `date_from`/`date_to` pair (which wins). Shared by the
     Revenue, Customer and Summary views so all of them read the period the same way."""
     if month is not None and not _MONTH_RE.match(month):
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, "month must be YYYY-MM")
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Month must use YYYY-MM format.")
     if (date_from is None) != (date_to is None):
         raise HTTPException(
-            status.HTTP_400_BAD_REQUEST, "date_from and date_to must be provided together"
+            status.HTTP_400_BAD_REQUEST, "Both start date and end date are required for a custom range."
         )
     if period not in dashboard_service.VALID_PERIODS:
         raise HTTPException(
             status.HTTP_400_BAD_REQUEST,
-            f"period must be one of {sorted(dashboard_service.VALID_PERIODS)}",
+            "Choose a valid date period (today, yesterday, 7d, 30d, monthly, or custom).",
         )
     try:
         resolved = dashboard_service.resolve_period(

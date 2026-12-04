@@ -24,9 +24,10 @@ can be printed as a table, argued about, and (Phase 5) moved into app_settings f
 the business to tune without a code change.
 """
 
+import calendar
 import math
 from dataclasses import asdict, dataclass, field
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time, timedelta
 from types import SimpleNamespace
 from typing import Callable
 
@@ -39,11 +40,8 @@ from app.retail.models.purchase import Purchase, PurchaseLine
 from app.retail.models.sale import Sale, SaleLine
 from app.retail.models.stock_level import StockLevel
 from app.retail.services import data_quality
-from app.retail.services.import_common import sql_rule_failure
-from app.retail.services.purchasing import get_purchasing_recommendations
+from app.retail.services.purchasing import cached_purchasing_recommendations
 from app.retail.services.stock import latest_stock_query
-from app.retail.services.pos_import import VALIDATION_RULES as SALES_VALIDATION_RULES
-from app.retail.services.purchase_import import VALIDATION_RULES as PURCHASE_VALIDATION_RULES
 from app.retail.services.import_integrity import (
     latest_daily_data_dates,
     purchase_number_integrity,
@@ -58,10 +56,8 @@ from app.services.dashboard import (
     PeriodRange,
     _basket_stats,
     _conversion_stats,
-    _cost_totals_and_products,
+    _cost_totals_only,
     _period_label,
-    _quantity_sold,
-    _revenue_totals,
     _stock_summary,
     resolve_period,
 )
@@ -615,6 +611,39 @@ def _trading_days(db: Session, branch_id: str, start: date, end: date) -> int:
     )
 
 
+def _sale_window_stats(
+    db: Session, branch_id: str, start: date, end: date
+) -> tuple[float, int, float, int]:
+    """Fetch (net_revenue, transaction_count, quantity_sold, sale_line_count) in one SQL pass."""
+    net_revenue, transaction_count, quantity_sold, line_count = (
+        db.query(
+            func.coalesce(func.sum(SaleLine.net_amount), 0),
+            func.count(func.distinct(Sale.id)),
+            func.coalesce(func.sum(SaleLine.qty), 0),
+            func.count(SaleLine.id),
+        )
+        .join(Sale, SaleLine.sale_id == Sale.id)
+        .filter(Sale.branch_id == branch_id, Sale.sale_date >= start, Sale.sale_date <= end)
+        .one()
+    )
+    return float(net_revenue), int(transaction_count), float(quantity_sold), int(line_count)
+
+
+def _purchase_line_count(db: Session, branch_id: str, start: date, end: date) -> int:
+    purchase_lines = (
+        db.query(func.count(PurchaseLine.id))
+        .join(Purchase, PurchaseLine.purchase_id == Purchase.id)
+        .filter(
+            Purchase.branch_id == branch_id,
+            Purchase.purchase_date >= start,
+            Purchase.purchase_date <= end,
+        )
+        .scalar()
+        or 0
+    )
+    return int(purchase_lines)
+
+
 def _line_counts(db: Session, branch_id: str, start: date, end: date) -> int:
     """Sale + purchase lines imported for this branch in the window — the denominator
     that turns a raw warning count into a rate. 40 warnings out of 200 rows and 40 out
@@ -628,18 +657,7 @@ def _line_counts(db: Session, branch_id: str, start: date, end: date) -> int:
         .scalar()
         or 0
     )
-    purchase_lines = (
-        db.query(func.count(PurchaseLine.id))
-        .join(Purchase, PurchaseLine.purchase_id == Purchase.id)
-        .filter(
-            Purchase.branch_id == branch_id,
-            Purchase.purchase_date >= start,
-            Purchase.purchase_date <= end,
-        )
-        .scalar()
-        or 0
-    )
-    return int(sale_lines) + int(purchase_lines)
+    return int(sale_lines) + _purchase_line_count(db, branch_id, start, end)
 
 
 def _summarise_stock_risk(
@@ -736,11 +754,14 @@ def _check_daily_import_status(
         .first()
         is not None
     )
+    day_start = datetime.combine(today, time.min)
+    next_day_start = day_start + timedelta(days=1)
     has_today_inventory = (
         db.query(StockLevel.id)
         .filter(
             StockLevel.branch_id == branch_id,
-            func.date(StockLevel.snapshot_at) == today,
+            StockLevel.snapshot_at >= day_start,
+            StockLevel.snapshot_at < next_day_start,
         )
         .first()
         is not None
@@ -764,11 +785,14 @@ def _check_yesterday_import_status(
         .first()
         is not None
     )
+    day_start = datetime.combine(yesterday, time.min)
+    next_day_start = day_start + timedelta(days=1)
     has_inventory = (
         db.query(StockLevel.id)
         .filter(
             StockLevel.branch_id == branch_id,
-            func.date(StockLevel.snapshot_at) == yesterday,
+            StockLevel.snapshot_at >= day_start,
+            StockLevel.snapshot_at < next_day_start,
         )
         .first()
         is not None
@@ -823,14 +847,16 @@ def _find_stock_allocations(
     # What each selling branch already holds of these products right now — a branch that
     # sold 40 but still has 50 on its shelf needs nothing sent.
     target_on_hand: dict[tuple[str, str], float] = {}
-    for other_id in other_branch_ids:
-        for stock_level, product, _ in latest_stock_query(db, other_id).filter(
-            Product.stock_code.in_(dead_codes)
-        ):
-            key = (product.stock_code, other_id)
-            target_on_hand[key] = target_on_hand.get(key, 0.0) + float(
-                stock_level.on_hand_qty or 0
-            )
+    for stock_level, product, _ in latest_stock_query(db, None).filter(
+        StockLevel.branch_id.in_(other_branch_ids),
+        Product.stock_code.in_(dead_codes),
+    ):
+        if stock_level.branch_id is None:
+            continue
+        key = (product.stock_code, stock_level.branch_id)
+        target_on_hand[key] = target_on_hand.get(key, 0.0) + float(
+            stock_level.on_hand_qty or 0
+        )
 
     dead_lookup = {item["stock_code"]: item for item in dead_stock_items}
     best_per_code: dict[str, dict] = {}
@@ -872,7 +898,7 @@ def _find_urgent_reorders(
     disagree about what is urgent or how much to order. That list is already ordered
     biggest seller first.
     """
-    recommendations = get_purchasing_recommendations(db, branch_id)
+    recommendations = cached_purchasing_recommendations(db, branch_id)
     urgent = [
         row for row in recommendations["rows"] if row["Recommendation"] == "Urgent Reorder"
     ]
@@ -927,7 +953,7 @@ def aged_stock_for_branch(
     if not current_stocks:
         return [], 0
 
-    product_ids = [s[0] for s in current_stocks]
+    current_product_ids = {s[0] for s in current_stocks}
 
     purchases = (
         db.query(
@@ -935,14 +961,13 @@ def aged_stock_for_branch(
             func.max(Purchase.purchase_date).label("latest_purchase"),
         )
         .join(Purchase, PurchaseLine.purchase_id == Purchase.id)
-        .filter(
-            Purchase.branch_id == branch_id,
-            PurchaseLine.product_id.in_(product_ids),
-        )
+        .filter(Purchase.branch_id == branch_id)
         .group_by(PurchaseLine.product_id)
         .all()
     )
-    purchase_map = {p[0]: p[1] for p in purchases}
+    purchase_map = {
+        pid: p_date for pid, p_date in purchases if pid in current_product_ids
+    }
 
     aged_items = []
     judged = 0
@@ -996,6 +1021,8 @@ def _find_seasonal_spikes(
     month_name = month_names[target_month - 1]
 
     prior_year = target_year - 1
+    month_start = date(prior_year, target_month, 1)
+    month_end = date(prior_year, target_month, calendar.monthrange(prior_year, target_month)[1])
     prior_sales = (
         db.query(
             Product.stock_code,
@@ -1006,8 +1033,8 @@ def _find_seasonal_spikes(
         .join(Product, SaleLine.product_id == Product.id)
         .filter(
             Sale.branch_id == branch_id,
-            func.extract("year", Sale.sale_date) == prior_year,
-            func.extract("month", Sale.sale_date) == target_month,
+            Sale.sale_date >= month_start,
+            Sale.sale_date <= month_end,
         )
         .group_by(Product.stock_code, Product.description)
         .having(func.sum(SaleLine.qty) >= 5)
@@ -1095,16 +1122,7 @@ def _blank_description_condition():
 def _sale_numeric_invalid_condition():
     # The Warning page's own sale rules (pos_import.VALIDATION_RULES), so this alert and
     # that page always agree on which lines are bad.
-    return sql_rule_failure(
-        {
-            "Selling_Price": SaleLine.selling_price,
-            "Qty": SaleLine.qty,
-            "Discount_Amount": SaleLine.discount_amount,
-            "Amount": SaleLine.amount,
-            "Net_Amount": SaleLine.net_amount,
-        },
-        SALES_VALIDATION_RULES,
-    )
+    return data_quality.sale_numeric_invalid_condition()
 
 
 def _check_sale_data_quality(
@@ -1184,10 +1202,7 @@ def _check_sale_data_quality(
 
 def _purchase_numeric_invalid_condition():
     # Same idea as the sale one above, on purchase_import.VALIDATION_RULES.
-    return sql_rule_failure(
-        {"Quantity": PurchaseLine.quantity, "Buying_Price": PurchaseLine.buying_price},
-        PURCHASE_VALIDATION_RULES,
-    )
+    return data_quality.purchase_numeric_invalid_condition()
 
 
 def _check_purchase_data_quality(
@@ -1250,22 +1265,155 @@ def _check_purchase_data_quality(
     }
 
 
+def _collect_alert_fields(
+    db: Session,
+    branch_id: str,
+    dead_stock_items: list[dict],
+    warning_sections: list[dict],
+) -> dict:
+    """Gather the operational alert fields shared by build_snapshot and build_branch_alerts."""
+    from app.services.settings import (
+        get_purchase_warning_window_days,
+        get_sale_warning_window_days,
+    )
+
+    today = date.today()
+    sale_check_days = get_sale_warning_window_days(db)
+    purchase_check_days = get_purchase_warning_window_days(db)
+    has_yesterday_sales, has_yesterday_inventory = _check_yesterday_import_status(
+        db, branch_id
+    )
+    sales_data_date, inventory_data_date = latest_daily_data_dates(db, branch_id)
+    purchase_integrity = purchase_number_integrity(db, branch_id)
+    stock_allocations = _find_stock_allocations(db, branch_id, dead_stock_items)
+    urgent_reorders = _find_urgent_reorders(db, branch_id)
+    aged_stock, aged_judged = aged_stock_for_branch(db, branch_id)
+    aged_footwear = tuple(aged_stock)
+    seasonal_spikes = _find_seasonal_spikes(db, branch_id)
+    weekly_pattern = _find_weekly_patterns(
+        db, branch_id, today - timedelta(days=WEEKLY_PATTERN_DAYS - 1), today
+    )
+    sale_data_quality_issues = _check_sale_data_quality(
+        db, branch_id, today - timedelta(days=sale_check_days - 1), today
+    )
+    purchase_data_quality_issues = _check_purchase_data_quality(
+        db, branch_id, today - timedelta(days=purchase_check_days - 1), today
+    )
+    data_issue_sections = tuple(
+        {
+            "id": section["id"],
+            "title": section["title"],
+            "description": section["description"],
+            "severity": section["severity"],
+            "count": len(section["rows"]),
+        }
+        for section in warning_sections
+        if section["rows"]
+    )
+    return {
+        "data_issue_sections": data_issue_sections,
+        "has_yesterday_sales": has_yesterday_sales,
+        "has_yesterday_inventory": has_yesterday_inventory,
+        "sales_data_date": sales_data_date.isoformat() if sales_data_date else None,
+        "inventory_data_date": inventory_data_date.isoformat() if inventory_data_date else None,
+        "purchase_number_integrity": purchase_integrity,
+        "stock_allocations": stock_allocations,
+        "checking_items": tuple(
+            data_quality.checking_items_from_sections(db, branch_id, warning_sections)
+        ),
+        "urgent_reorders": urgent_reorders,
+        "aged_footwear": aged_footwear,
+        "aged_stock_count": len(aged_stock),
+        "aged_stock_judged_count": aged_judged,
+        "seasonal_spikes": seasonal_spikes,
+        "weekly_pattern": weekly_pattern,
+        "sale_data_quality_issues": sale_data_quality_issues,
+        "purchase_data_quality_issues": purchase_data_quality_issues,
+        "sale_check_days": sale_check_days,
+        "purchase_check_days": purchase_check_days,
+    }
+
+
+def build_branch_alerts(db: Session, branch_id: str) -> list[dict]:
+    """Evaluate operational Business Alerts without computing period-scoped scores,
+    COGS, basket statistics, or warning sections unrelated to alert rules."""
+    from app.retail.services import early_warning
+
+    stock = _stock_summary(db, branch_id)
+    alert_sections = data_quality.build_warning_sections(
+        db,
+        SimpleNamespace(branch_id=branch_id),
+        30,
+        30,
+        section_ids={
+            "missing_product",
+            "reconciliation_uom",
+            "reconciliation_mismatch",
+            "zero_selling_context",
+            "salary_numeric",
+        },
+    )
+    alert_fields = _collect_alert_fields(
+        db, branch_id, stock.get("dead_stock_items", []), alert_sections
+    )
+    snapshot = BranchSnapshot(
+        net_revenue=0.0,
+        previous_net_revenue=0.0,
+        transaction_count=0,
+        previous_transaction_count=0,
+        avg_basket=0.0,
+        previous_avg_basket=0.0,
+        estimated_cogs=0.0,
+        previous_estimated_cogs=0.0,
+        gross_margin_pct=None,
+        previous_gross_margin_pct=None,
+        cost_coverage_pct=0.0,
+        previous_cost_coverage_pct=0.0,
+        sku_count=stock["sku_count"],
+        critical_count=stock["critical_count"],
+        low_count=stock["low_count"],
+        watch_count=stock["watch_count"],
+        dead_stock_count=stock["dead_stock_count"],
+        estimated_stock_value=stock["estimated_stock_value"],
+        days_of_inventory_on_hand=None,
+        stock_as_of=stock["as_of"],
+        at_risk_count=0,
+        at_risk_demand_driven_count=0,
+        at_risk_leading_item=None,
+        at_risk_top_items=(),
+        avg_items_per_basket=0.0,
+        previous_avg_items_per_basket=0.0,
+        single_item_basket_share_pct=0.0,
+        previous_single_item_basket_share_pct=0.0,
+        trading_days=0,
+        previous_trading_days=0,
+        quantity_sold=0.0,
+        previous_quantity_sold=0.0,
+        data_issue_count=0,
+        critical_data_issue_count=0,
+        records_checked=0,
+        period_days=30,
+        **alert_fields,
+    )
+    return early_warning.build_alerts(snapshot)
+
+
 def build_snapshot(
     db: Session, branch_id: str, period_range: PeriodRange
 ) -> BranchSnapshot:
     """The single gathering pass. Everything below delegates to the helper the
     matching dashboard tab already uses — see the module docstring's first rule."""
-    net_revenue, transaction_count = _revenue_totals(
+    net_revenue, transaction_count, quantity_sold, sale_line_count = _sale_window_stats(
         db, branch_id, period_range.start, period_range.end
     )
-    prev_net_revenue, prev_transaction_count = _revenue_totals(
+    prev_net_revenue, prev_transaction_count, prev_quantity_sold, _ = _sale_window_stats(
         db, branch_id, period_range.previous_start, period_range.previous_end
     )
 
-    _, cogs, priced_net_revenue, _, _, _ = _cost_totals_and_products(
+    _, cogs, priced_net_revenue = _cost_totals_only(
         db, branch_id, period_range.start, period_range.end
     )
-    _, prev_cogs, prev_priced_net_revenue, _, _, _ = _cost_totals_and_products(
+    _, prev_cogs, prev_priced_net_revenue = _cost_totals_only(
         db, branch_id, period_range.previous_start, period_range.previous_end
     )
 
@@ -1304,17 +1452,10 @@ def build_snapshot(
     warning_sections = data_quality.build_warning_sections(
         db, SimpleNamespace(branch_id=branch_id), period_days, period_days
     )
-    data_issue_sections = tuple(
-        {
-            "id": section["id"],
-            "title": section["title"],
-            "description": section["description"],
-            "severity": section["severity"],
-            "count": len(section["rows"]),
-        }
-        for section in warning_sections
-        if section["rows"]
+    alert_fields = _collect_alert_fields(
+        db, branch_id, stock.get("dead_stock_items", []), warning_sections
     )
+    data_issue_sections = alert_fields["data_issue_sections"]
     data_issue_count = sum(section["count"] for section in data_issue_sections)
     critical_data_issue_count = sum(
         section["count"]
@@ -1322,39 +1463,6 @@ def build_snapshot(
         if section["severity"] == "critical"
     )
 
-    from app.services.settings import (
-        get_purchase_warning_window_days,
-        get_sale_warning_window_days,
-    )
-
-    has_yesterday_sales, has_yesterday_inventory = _check_yesterday_import_status(
-        db, branch_id
-    )
-    sales_data_date, inventory_data_date = latest_daily_data_dates(db, branch_id)
-    purchase_integrity = purchase_number_integrity(db, branch_id)
-    stock_allocations = _find_stock_allocations(
-        db, branch_id, stock.get("dead_stock_items", [])
-    )
-    urgent_reorders = _find_urgent_reorders(db, branch_id)
-    aged_stock, aged_judged = aged_stock_for_branch(db, branch_id)
-    aged_footwear = tuple(aged_stock)
-    seasonal_spikes = _find_seasonal_spikes(db, branch_id)
-    # None of these alerts follow the period on screen: the Business Alerts page has no
-    # period control, so they always describe the same stretch of days — a fixed recent
-    # month for the weekly pattern, and the Settings page's own check windows for the
-    # two data-quality alerts, exactly as the Warning page uses them.
-    today = date.today()
-    weekly_pattern = _find_weekly_patterns(
-        db, branch_id, today - timedelta(days=WEEKLY_PATTERN_DAYS - 1), today
-    )
-    sale_check_days = get_sale_warning_window_days(db)
-    purchase_check_days = get_purchase_warning_window_days(db)
-    sale_data_quality_issues = _check_sale_data_quality(
-        db, branch_id, today - timedelta(days=sale_check_days - 1), today
-    )
-    purchase_data_quality_issues = _check_purchase_data_quality(
-        db, branch_id, today - timedelta(days=purchase_check_days - 1), today
-    )
     (
         conversion_rate,
         conversion_sales,
@@ -1399,49 +1507,23 @@ def build_snapshot(
         previous_trading_days=_trading_days(
             db, branch_id, period_range.previous_start, period_range.previous_end
         ),
-        quantity_sold=_quantity_sold(
-            db, branch_id, period_range.start, period_range.end
-        ),
-        previous_quantity_sold=_quantity_sold(
-            db, branch_id, period_range.previous_start, period_range.previous_end
-        ),
+        quantity_sold=quantity_sold,
+        previous_quantity_sold=prev_quantity_sold,
         data_issue_count=data_issue_count,
         critical_data_issue_count=critical_data_issue_count,
-        data_issue_sections=data_issue_sections,
-        records_checked=_line_counts(
-            db, branch_id, period_range.start, period_range.end
-        )
+        records_checked=sale_line_count
+        + _purchase_line_count(db, branch_id, period_range.start, period_range.end)
         + stock["sku_count"],
         period_days=period_days,
         date_from=period_range.start.isoformat(),
         date_to=period_range.end.isoformat(),
         previous_date_from=period_range.previous_start.isoformat(),
         previous_date_to=period_range.previous_end.isoformat(),
-        has_yesterday_sales=has_yesterday_sales,
-        has_yesterday_inventory=has_yesterday_inventory,
-        sales_data_date=sales_data_date.isoformat() if sales_data_date else None,
-        inventory_data_date=inventory_data_date.isoformat()
-        if inventory_data_date
-        else None,
-        purchase_number_integrity=purchase_integrity,
-        stock_allocations=stock_allocations,
-        checking_items=tuple(
-            data_quality.checking_items_from_sections(db, branch_id, warning_sections)
-        ),
-        urgent_reorders=urgent_reorders,
-        aged_footwear=aged_footwear,
-        aged_stock_count=len(aged_stock),
-        aged_stock_judged_count=aged_judged,
-        seasonal_spikes=seasonal_spikes,
-        weekly_pattern=weekly_pattern,
-        sale_data_quality_issues=sale_data_quality_issues,
-        purchase_data_quality_issues=purchase_data_quality_issues,
-        sale_check_days=sale_check_days,
-        purchase_check_days=purchase_check_days,
         conversion_rate_pct=conversion_rate,
         conversion_sales_slips=conversion_sales,
         conversion_zero_count=conversion_zero,
         conversion_days_recorded=conversion_days,
+        **alert_fields,
     )
 
 
@@ -1655,6 +1737,7 @@ def build_overview_dashboard(
     date_from: date | None = None,
     date_to: date | None = None,
     month: str | None = None,
+    include_metrics: bool = True,
 ) -> dict:
     # Imported here rather than at module scope because app/retail/services/early_warning.py
     # reads this module's BranchSnapshot and MIN_COST_COVERAGE_PCT — the dependency
@@ -1670,7 +1753,7 @@ def build_overview_dashboard(
     )
     snapshot = build_snapshot(db, branch_id, period_range)
     scored = score_branch(snapshot, get_branch_health_weights(db), get_branch_health_sub_weights(db))
-    return {
+    payload = {
         "branch_id": branch_id,
         "branch_name": branch_name,
         "period": _period_label(period, date_from, date_to),
@@ -1681,5 +1764,7 @@ def build_overview_dashboard(
         **scored,
         "weights": weights_payload(db),
         "alerts": early_warning.build_alerts(snapshot),
-        "metrics": asdict(snapshot),
     }
+    if include_metrics:
+        payload["metrics"] = asdict(snapshot)
+    return payload

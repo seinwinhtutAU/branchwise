@@ -34,7 +34,7 @@ from app.retail.models.stock_level import StockLevel
 from app.retail.models.zero_selling import ZeroSellingRecord
 from app.models.user import User
 from app.services.branches import list_retail_branches
-from app.retail.services.import_common import numeric_failures
+from app.retail.services.import_common import numeric_failures, sql_rule_failure
 from app.retail.services.stock import latest_stock_query
 from app.retail.services.inventory_import import VALIDATION_RULES as INVENTORY_VALIDATION_RULES
 from app.retail.services.pos_import import VALIDATION_RULES as SALES_VALIDATION_RULES
@@ -134,6 +134,28 @@ def _numeric_warning_row(
     }
 
 
+def sale_numeric_invalid_condition():
+    """Shared SQL predicate for invalid sale-line numerics, matching SALES_VALIDATION_RULES."""
+    return sql_rule_failure(
+        {
+            "Selling_Price": SaleLine.selling_price,
+            "Qty": SaleLine.qty,
+            "Discount_Amount": SaleLine.discount_amount,
+            "Amount": SaleLine.amount,
+            "Net_Amount": SaleLine.net_amount,
+        },
+        SALES_VALIDATION_RULES,
+    )
+
+
+def purchase_numeric_invalid_condition():
+    """Shared SQL predicate for invalid purchase-line numerics, matching PURCHASE_VALIDATION_RULES."""
+    return sql_rule_failure(
+        {"Quantity": PurchaseLine.quantity, "Buying_Price": PurchaseLine.buying_price},
+        PURCHASE_VALIDATION_RULES,
+    )
+
+
 def sale_numeric_warnings(
     db: Session, user: User, since: date | None = None
 ) -> list[dict]:
@@ -142,15 +164,15 @@ def sale_numeric_warnings(
         .join(Sale, SaleLine.sale_id == Sale.id)
         .join(Product, SaleLine.product_id == Product.id)
         .outerjoin(Branch, Sale.branch_id == Branch.id)
+        .filter(sale_numeric_invalid_condition())
     )
     query = _branch_filter(query, user, Sale.branch_id)
     if since is not None:
         query = query.filter(Sale.sale_date >= since)
     line_rows = query.all()
 
-    # Validate the five numeric columns first — everything below is display detail for
-    # rows that turn out to be wrong, and on clean data there are none. See
-    # numeric_failures (app.retail.services.import_common).
+    if not line_rows:
+        return []
     failures = numeric_failures(
         [
             {
@@ -324,12 +346,15 @@ def purchase_numeric_warnings(
         .join(Purchase, PurchaseLine.purchase_id == Purchase.id)
         .join(Product, PurchaseLine.product_id == Product.id)
         .outerjoin(Branch, Purchase.branch_id == Branch.id)
+        .filter(purchase_numeric_invalid_condition())
     )
     query = _branch_filter(query, user, Purchase.branch_id)
     if since is not None:
         query = query.filter(Purchase.purchase_date >= since)
     query_rows = query.all()
 
+    if not query_rows:
+        return []
     failures = numeric_failures(
         [
             {"Quantity": purchase_line.quantity, "Buying_Price": purchase_line.buying_price}
@@ -390,6 +415,7 @@ def _missing_product_pairs(
     db: Session,
     user: User,
     *,
+    inventory_keys: set[tuple[str | None, str]],
     line_model,
     header_model,
     header_id_fk,
@@ -401,16 +427,9 @@ def _missing_product_pairs(
     but have zero StockLevel rows ever for that same branch+product.
 
     `since`, when given, bounds which sale/purchase rows count toward this — the same
-    scoping the numeric checks apply, to keep this aggregate query from re-scanning
-    every sale/purchase line ever imported on every Warning-page load. This does mean
-    a product missing an inventory record whose only sale/purchase activity is older
-    than `since` stops being flagged until it's sold/purchased again — a real
-    trade-off for staying fast, not a correctness improvement.
-    """
-    inventory_pairs = (
-        db.query(StockLevel.branch_id, StockLevel.product_id).distinct().subquery()
-    )
-
+    scoping the numeric checks apply. Aggregates active `(branch, product)` pairs in
+    one clean indexed query and diffs against pre-fetched `inventory_keys` to avoid
+    `IS NOT DISTINCT FROM` outer joins against unindexed subqueries."""
     query = (
         db.query(
             branch_column,
@@ -420,12 +439,6 @@ def _missing_product_pairs(
             func.max(date_column).label("last_date"),
         )
         .join(header_model, header_id_fk == header_model.id)
-        .outerjoin(
-            inventory_pairs,
-            branch_column.is_not_distinct_from(inventory_pairs.c.branch_id)
-            & (line_model.product_id == inventory_pairs.c.product_id),
-        )
-        .filter(inventory_pairs.c.product_id.is_(None))
         .group_by(branch_column, line_model.product_id)
     )
     if since is not None:
@@ -435,6 +448,7 @@ def _missing_product_pairs(
     return {
         (branch_id, product_id): (occurrences, first_date, last_date)
         for branch_id, product_id, occurrences, first_date, last_date in query.all()
+        if (branch_id, product_id) not in inventory_keys
     }
 
 
@@ -551,9 +565,17 @@ def missing_product_warnings(
     `sale_since`/`purchase_since` reuse the same Sale/Purchase check windows as the
     numeric checks — see _missing_product_pairs for the trade-off that bounding
     implies."""
+    inventory_query = _branch_filter(
+        db.query(StockLevel.branch_id, StockLevel.product_id).distinct(),
+        user,
+        StockLevel.branch_id,
+    )
+    inventory_keys = {(bid, pid) for bid, pid in inventory_query.all()}
+
     sale_pairs = _missing_product_pairs(
         db,
         user,
+        inventory_keys=inventory_keys,
         line_model=SaleLine,
         header_model=Sale,
         header_id_fk=SaleLine.sale_id,
@@ -564,6 +586,7 @@ def missing_product_warnings(
     purchase_pairs = _missing_product_pairs(
         db,
         user,
+        inventory_keys=inventory_keys,
         line_model=PurchaseLine,
         header_model=Purchase,
         header_id_fk=PurchaseLine.purchase_id,

@@ -16,7 +16,7 @@ files:
 asarUnpack:
   - resources/**
 win:
-  executableName: branchwise-app2
+  executableName: branchwise
 nsis:
   artifactName: ${productName}-${version}-setup.${ext}
   shortcutName: ${productName}

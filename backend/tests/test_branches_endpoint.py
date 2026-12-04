@@ -184,3 +184,30 @@ def test_list_all_branches_returns_both_retail_and_wholesale(
     res_all = authed_client.get("/api/branches?kind=all")
     assert res_all.status_code == 200
     assert {b["name"] for b in res_all.json()} == {"Retail 1", "Wholesale Depot"}
+
+
+def test_branch_with_grocery_role_user_excluded_from_retail(
+    authed_client: TestClient, db_session: Session
+):
+    retail = Branch(name="Retail 1", phone_number="000", address="TBD")
+    grocery = Branch(name="Demo Grocery", phone_number="000", address="TBD")
+    db_session.add_all([retail, grocery])
+    db_session.flush()
+    db_session.add(
+        User(
+            id="grocery-user-id",
+            name="Grocery User",
+            email="grocery@example.com",
+            role=UserRole.GROCERY_USER,
+            branch_id=grocery.id,
+        )
+    )
+    db_session.commit()
+
+    res_retail = authed_client.get("/api/branches")
+    assert res_retail.status_code == 200
+    assert {b["name"] for b in res_retail.json()} == {"Retail 1"}
+
+    res_all = authed_client.get("/api/branches?kind=all")
+    assert res_all.status_code == 200
+    assert {b["name"] for b in res_all.json()} == {"Retail 1", "Demo Grocery"}

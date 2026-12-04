@@ -64,10 +64,10 @@ export interface PricedLine {
   quantity_pairs: number;
   unit: Unit;
   unit_conversions?: UnitConversions;
-  /** Kyat price per unit. */
+  /** Kyat price per pair. */
   buying_price: number;
   currency_code?: string | null;
-  /** Baht price per unit, for a line priced in Baht. */
+  /** Baht price per pair, for a line priced in Baht. */
   original_buying_price?: number | null;
 }
 
@@ -111,17 +111,18 @@ export function voucherBaht(
       kyatDiscountNotInBaht: 0,
     };
   }
+  const amount = discount?.kind === "amount" ? Math.max(0, discount.value) : 0;
   return {
-    ...split,
-    kyatDiscountNotInBaht:
-      discount?.kind === "amount" && split.baht > 0 ? discount.value : 0,
+    baht: split.baht,
+    kyatOnly: round2(Math.max(0, split.kyatOnly - amount)),
+    kyatDiscountNotInBaht: split.baht > 0 ? Math.max(0, amount - split.kyatOnly) : 0,
   };
 }
 
 const BAHT = new Intl.NumberFormat("en-US", { maximumFractionDigits: 2 });
 
 export function formatBaht(amount: number): string {
-  return `${BAHT.format(amount)} ฿`;
+  return `${BAHT.format(amount)} THB`;
 }
 
 function round2(value: number): number {

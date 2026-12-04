@@ -19,13 +19,14 @@ from statistics import median
 
 from fastapi import HTTPException, status
 from sqlalchemy import func
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, defer
 
 from app.retail.models.import_batch import ImportBatch, ImportBatchStatus, ImportType
 from app.retail.models.purchase import Purchase, PurchaseLine
 from app.retail.models.stock_level import StockLevel
 from app.models.user import User
 from app.core.timestamps import utc_timestamp
+from app.services import response_cache
 from app.services.branches import list_retail_branches
 
 # A skip rate this high is well outside the 0-4% normal range seen on real re-uploads
@@ -66,11 +67,15 @@ def _branch_names(db: Session) -> dict[str, str]:
 
 
 def _branch_scoped_batches(db: Session, user: User, import_type: ImportType, since: date):
-    query = db.query(ImportBatch).filter(
-        ImportBatch.import_type == import_type,
-        ImportBatch.status == ImportBatchStatus.COMPLETED,
-        ImportBatch.created_at >= since,
-        ImportBatch.health_dismissed_at.is_(None),
+    query = (
+        db.query(ImportBatch)
+        .options(defer(ImportBatch.original_file))
+        .filter(
+            ImportBatch.import_type == import_type,
+            ImportBatch.status == ImportBatchStatus.COMPLETED,
+            ImportBatch.created_at >= since,
+            ImportBatch.health_dismissed_at.is_(None),
+        )
     )
     if user.branch_id is not None:
         query = query.filter(ImportBatch.branch_id == user.branch_id)
@@ -89,6 +94,7 @@ def dismiss_batch(db: Session, batch_id: str, user: User) -> ImportBatch:
     batch.health_dismissed_at = datetime.now()
     batch.health_dismissed_by = user.id
     db.commit()
+    response_cache.clear_prefix("import_health")
     return batch
 
 
@@ -98,6 +104,8 @@ def undismiss_batch(db: Session, batch_id: str, user: User) -> ImportBatch:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Import batch not found")
     batch.health_dismissed_at = None
     batch.health_dismissed_by = None
+    db.commit()
+    response_cache.clear_prefix("import_health")
     db.commit()
     return batch
 
@@ -215,6 +223,7 @@ def inventory_anomaly_reviews(db: Session, user: User, since: date) -> list[dict
     history_by_branch: dict[str, list[ImportBatch]] = defaultdict(list)
     history_query = (
         db.query(ImportBatch)
+        .options(defer(ImportBatch.original_file))
         .filter(
             ImportBatch.import_type == ImportType.INVENTORY,
             ImportBatch.status == ImportBatchStatus.COMPLETED,
@@ -286,28 +295,39 @@ def slip_total_mismatches(db: Session, user: User, since: date) -> list[dict]:
 
 
 def build_import_health(db: Session, user: User, days: int) -> dict:
-    since = date.today() - timedelta(days=days - 1)
-
-    sales_reviews = sales_skip_rate_reviews(db, user, since)
-    purchase_reviews = purchase_duplicate_reviews(db, user, since)
-    inventory_reviews = inventory_anomaly_reviews(db, user, since)
-    batches_to_review = sorted(
-        [*sales_reviews, *purchase_reviews, *inventory_reviews],
-        key=lambda r: r["confirmed_at"],
-        reverse=True,
+    cache_key = (
+        "import_health",
+        user.branch_id,
+        days,
+        date.today(),
+        response_cache.import_data_version(db, user.branch_id),
     )
 
-    total_batches_query = db.query(func.count(ImportBatch.id)).filter(
-        ImportBatch.status == ImportBatchStatus.COMPLETED,
-        ImportBatch.created_at >= since,
-    )
-    if user.branch_id is not None:
-        total_batches_query = total_batches_query.filter(ImportBatch.branch_id == user.branch_id)
-    total_batches_checked = total_batches_query.scalar() or 0
+    def _compute() -> dict:
+        since = date.today() - timedelta(days=days - 1)
 
-    return {
-        "since": since.isoformat(),
-        "batches_checked": total_batches_checked,
-        "batches_to_review": batches_to_review,
-        "slip_total_mismatches": slip_total_mismatches(db, user, since),
-    }
+        sales_reviews = sales_skip_rate_reviews(db, user, since)
+        purchase_reviews = purchase_duplicate_reviews(db, user, since)
+        inventory_reviews = inventory_anomaly_reviews(db, user, since)
+        batches_to_review = sorted(
+            [*sales_reviews, *purchase_reviews, *inventory_reviews],
+            key=lambda r: r["confirmed_at"],
+            reverse=True,
+        )
+
+        total_batches_query = db.query(func.count(ImportBatch.id)).filter(
+            ImportBatch.status == ImportBatchStatus.COMPLETED,
+            ImportBatch.created_at >= since,
+        )
+        if user.branch_id is not None:
+            total_batches_query = total_batches_query.filter(ImportBatch.branch_id == user.branch_id)
+        total_batches_checked = total_batches_query.scalar() or 0
+
+        return {
+            "since": since.isoformat(),
+            "batches_checked": total_batches_checked,
+            "batches_to_review": batches_to_review,
+            "slip_total_mismatches": slip_total_mismatches(db, user, since),
+        }
+
+    return response_cache.cached(cache_key, _compute)

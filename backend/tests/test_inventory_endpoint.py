@@ -170,3 +170,36 @@ def test_null_branch_snapshots_deduped_correctly(authed_client: TestClient, db_s
     assert len(rows) == 1
     assert float(rows[0]["On_Hand_Qty"]) == 4
     assert rows[0]["Branch"] is None
+
+
+def test_inventory_server_paged_preserves_list_default(
+    authed_client: TestClient, db_session: Session
+):
+    branch = Branch(name="Retail 1", phone_number="000", address="TBD")
+    db_session.add(branch)
+    db_session.flush()
+    _make_user(db_session, branch=None)
+
+    for code in ("A001", "A002", "B001"):
+        product = _make_product(db_session, code)
+        _make_snapshot(
+            db_session,
+            product=product,
+            branch=branch,
+            on_hand_qty=5,
+            snapshot_at=dt.datetime(2026, 9, 5, 10, 0),
+        )
+
+    # Unpaginated call keeps legacy list[dict] contract
+    legacy = authed_client.get("/api/inventory")
+    assert legacy.status_code == 200
+    assert isinstance(legacy.json(), list)
+    assert len(legacy.json()) == 3
+
+    # Paged + filtered call returns paginated wrapper
+    paged = authed_client.get("/api/inventory?page=1&page_size=2&search=A00")
+    assert paged.status_code == 200
+    body = paged.json()
+    assert body["total"] == 2
+    assert [row["StockCode"] for row in body["rows"]] == ["A001", "A002"]
+    assert "facets" in body

@@ -9,6 +9,8 @@ import { type Unit } from "../shared/units";
 
 export const WHOLESALE_INVENTORY_URL = `${apiBaseUrl}/api/wholesale/inventory`;
 export const WHOLESALE_STOCK_URL = `${apiBaseUrl}/api/wholesale/inventory/stock`;
+export const WHOLESALE_PRODUCT_ACTIVITY_URL = `${WHOLESALE_INVENTORY_URL}/product-activity`;
+export const WHOLESALE_SEARCH_URL = `${apiBaseUrl}/api/wholesale/search`;
 
 export interface CustomerDeliveryBatchInput {
   order_id: string;

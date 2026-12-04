@@ -236,6 +236,7 @@ export function dashboardUrl(
     dateTo: string;
     month?: string;
   },
+  options?: { includeMetrics?: boolean },
 ): string {
   const params = window
     ? periodQueryParams(
@@ -246,8 +247,24 @@ export function dashboardUrl(
       )
     : new URLSearchParams();
   if (branchId) params.set("branch_id", branchId);
+  if (tab === "overview" && options?.includeMetrics === false) {
+    params.set("include_metrics", "false");
+  }
   const query = params.toString();
   return `${apiBaseUrl}/api/dashboard/${tab}${query ? `?${query}` : ""}`;
+}
+
+export interface DashboardDecisionsData {
+  branch_id: string;
+  branch_name: string;
+  alerts: HealthAlert[];
+}
+
+export function decisionsUrl(branchId: string): string {
+  const params = new URLSearchParams();
+  if (branchId) params.set("branch_id", branchId);
+  const query = params.toString();
+  return `${apiBaseUrl}/api/dashboard/decisions${query ? `?${query}` : ""}`;
 }
 
 // --- the Overview payload (GET /api/dashboard/overview) ------------------------------

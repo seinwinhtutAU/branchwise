@@ -2,16 +2,18 @@ import {
   type CustomerOrder,
   type CustomerOrderLine,
 } from "@renderer/components/features/wholesale/orders/customerOrders";
-import {} from "@renderer/components/features/wholesale/shared/shared";
 import {
   colorPairsForText,
   type ColorPairs,
   type StockLine,
 } from "@renderer/components/features/wholesale/inventory/stock";
+import { canonicalStockCode } from "@renderer/components/features/wholesale/masterData/masterData";
 
 /** Maps common shoe / clothing color names to a Tailwind visual dot color */
 export function colorDotClass(colorName: string): string {
   const c = colorName.toLowerCase().trim();
+  if (c.includes("mix"))
+    return "bg-gradient-to-tr from-purple-500 via-pink-500 to-amber-400 border-purple-300";
   if (c.includes("black")) return "bg-zinc-900 border-zinc-700";
   if (c.includes("white")) return "bg-white border-zinc-300";
   if (c.includes("navy")) return "bg-blue-950 border-blue-900";
@@ -55,8 +57,9 @@ export function availableStockColors(
   stockCode: string,
   inventoryLines: StockLine[],
 ): ColorPairs {
+  const target = canonicalStockCode(stockCode);
   return inventoryLines
-    .filter((line) => line.stock_code === stockCode)
+    .filter((line) => canonicalStockCode(line.stock_code) === target)
     .reduce(
       (colors, line) => mergeColorPairs(colors, line.color_quantities_pairs),
       {},
@@ -68,6 +71,7 @@ export function allocationsFromOtherOrders(
   stockCode: string,
   orderId: string,
 ): ColorPairs {
+  const target = canonicalStockCode(stockCode);
   return orders
     .filter(
       (order) =>
@@ -76,7 +80,7 @@ export function allocationsFromOtherOrders(
     .reduce(
       (colors, order) =>
         order.lines
-          .filter((line) => line.stock_code === stockCode)
+          .filter((line) => canonicalStockCode(line.stock_code) === target)
           .reduce(
             (result, line) =>
               mergeColorPairs(
@@ -117,10 +121,11 @@ export function deliveryLocationsForLine(
   line: CustomerOrderLine,
   inventoryLines: StockLine[],
 ): string[] {
+  const target = canonicalStockCode(line.stock_code);
   return [
     ...new Set(
       inventoryLines
-        .filter((stockLine) => stockLine.stock_code === line.stock_code)
+        .filter((stockLine) => canonicalStockCode(stockLine.stock_code) === target)
         .map((stockLine) => stockLine.location)
         .filter(Boolean),
     ),
@@ -134,10 +139,11 @@ export function availableDeliveryColors(
   inventoryLines: StockLine[],
   location: string,
 ): ColorPairs {
+  const target = canonicalStockCode(line.stock_code);
   const stockColors = inventoryLines
     .filter(
       (stockLine) =>
-        stockLine.stock_code === line.stock_code &&
+        canonicalStockCode(stockLine.stock_code) === target &&
         stockLine.location === location,
     )
     .reduce(

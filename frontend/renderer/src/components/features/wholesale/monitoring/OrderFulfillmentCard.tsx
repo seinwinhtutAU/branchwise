@@ -23,7 +23,7 @@ function caption(stage: FulfillmentStage): string {
     case "fulfilled":
       return `Left to collect and delivered · ${age}`;
     case "ready_to_deliver":
-      return `${formatSets(stage.left_pairs)} to hand over · ${age}`;
+      return `${formatSets(stage.left_pairs)} to deliver · ${age}`;
     default:
       return `${formatSets(stage.left_pairs)} to deliver · ${age}`;
   }
@@ -45,14 +45,13 @@ export function OrderFulfillmentCard({
     <Card className="p-3">
       <CardHeader
         className="mb-2"
-        title="Order fulfillment"
-        description="Where the open orders are on their way to the customer."
+        title="Customer fulfillment"
         action={
           <span className="shrink-0 text-xs text-text-muted">
             <span className="font-semibold tabular-nums text-text-primary">
               {total}
             </span>{" "}
-            open {total === 1 ? "order" : "orders"}
+            open
           </span>
         }
       />

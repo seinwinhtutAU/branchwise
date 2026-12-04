@@ -21,6 +21,9 @@ export function RelatedRecordsButton({
   onLink,
   onUnlink,
   busy = false,
+  className,
+  alwaysShow = false,
+  emptyMessage = "No related records",
 }: {
   related: RelatedResult;
   linkedHeading: string;
@@ -33,6 +36,9 @@ export function RelatedRecordsButton({
   onLink?: (item: RelatedItem) => void;
   onUnlink?: (item: RelatedItem) => void;
   busy?: boolean;
+  className?: string;
+  alwaysShow?: boolean;
+  emptyMessage?: string;
 }): React.JSX.Element | null {
   const [hover, setHover] = useState(false);
   const [pinned, setPinned] = useState(false);
@@ -72,7 +78,7 @@ export function RelatedRecordsButton({
   }, [pinned]);
 
   const { linked, candidates } = related;
-  if (linked.length === 0 && candidates.length === 0) return null;
+  if (!alwaysShow && linked.length === 0 && candidates.length === 0) return null;
   const openLinked = linked.filter((item) => !item.closed).length;
   const count = openLinked || linked.length || candidates.length;
 
@@ -92,13 +98,14 @@ export function RelatedRecordsButton({
         <button
           type="button"
           disabled={!onOpen}
-          onClick={() =>
+          onClick={(event) => {
+            event.stopPropagation();
             onOpen?.({
               kind: item.kind,
               id: item.id,
               referenceNo: item.reference,
-            })
-          }
+            });
+          }}
           className="flex min-w-0 flex-1 items-center justify-between gap-3 px-2.5 py-1.5 text-left disabled:cursor-default"
         >
           <span className="min-w-0">
@@ -120,7 +127,10 @@ export function RelatedRecordsButton({
           <button
             type="button"
             disabled={busy}
-            onClick={() => onLink(item)}
+            onClick={(event) => {
+              event.stopPropagation();
+              onLink(item);
+            }}
             className="mr-1.5 shrink-0 rounded-md border border-brand/40 px-2 py-1 text-[11px] font-semibold text-brand hover:bg-brand-subtle disabled:opacity-50"
           >
             Link
@@ -132,7 +142,10 @@ export function RelatedRecordsButton({
             disabled={busy}
             title="Unlink"
             aria-label={`Unlink ${item.reference}`}
-            onClick={() => onUnlink(item)}
+            onClick={(event) => {
+              event.stopPropagation();
+              onUnlink(item);
+            }}
             className="mr-1.5 shrink-0 rounded-md p-1 text-text-muted hover:bg-error-subtle hover:text-error disabled:opacity-50"
           >
             <CloseIcon className="h-3.5 w-3.5" />
@@ -150,21 +163,27 @@ export function RelatedRecordsButton({
         aria-label={`${linked.length ? linkedHeading : candidateHeading} (${count})`}
         onMouseEnter={enter}
         onMouseLeave={leave}
-        onClick={() => setPinned((current) => !current)}
+        onClick={(event) => {
+          event.stopPropagation();
+          setPinned((current) => !current);
+        }}
         className={cn(
           "relative rounded p-1.5 text-text-muted transition-colors hover:bg-brand-subtle hover:text-brand",
           open && "text-brand",
+          className,
         )}
       >
         <SwapIcon className="h-4 w-4" />
-        <span
-          className={cn(
-            "absolute -right-0.5 -top-0.5 flex h-3.5 min-w-3.5 items-center justify-center rounded-full px-0.5 text-[9px] font-bold leading-none text-white",
-            openLinked ? "bg-brand" : "bg-text-muted",
-          )}
-        >
-          {count}
-        </span>
+        {count > 0 && (
+          <span
+            className={cn(
+              "absolute -right-0.5 -top-0.5 flex h-3.5 min-w-3.5 items-center justify-center rounded-full px-0.5 text-[9px] font-bold leading-none text-white",
+              openLinked ? "bg-brand" : "bg-text-muted",
+            )}
+          >
+            {count}
+          </span>
+        )}
       </button>
       {open && (
         <FloatingLayer
@@ -172,7 +191,17 @@ export function RelatedRecordsButton({
           align="right"
           className="w-80 rounded-xl border border-border bg-bg-base p-1.5 text-xs shadow-xl"
         >
-          <div ref={cardRef} onMouseEnter={enter} onMouseLeave={leave}>
+          <div
+            ref={cardRef}
+            onMouseEnter={enter}
+            onMouseLeave={leave}
+            onClick={(event) => event.stopPropagation()}
+          >
+            {linked.length === 0 && candidates.length === 0 && (
+              <p className="px-3 py-2 text-center text-xs text-text-muted">
+                {emptyMessage}
+              </p>
+            )}
             {linked.length > 0 && (
               <>
                 <p className="px-2.5 pb-1 pt-1.5 text-[11px] font-semibold uppercase tracking-wide text-text-muted">

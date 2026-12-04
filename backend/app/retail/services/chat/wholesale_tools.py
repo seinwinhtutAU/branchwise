@@ -318,46 +318,6 @@ def build_wholesale_dashboard_tools(db: Session, user: User, sources: list[ToolS
         return "\n".join(lines)
 
     @tool
-    def get_wholesale_price_suggestion(stock_code: str) -> str:
-        """The selling price to ask for a wholesale product, per set: what the product costs (its buying
-        price after the supplier's discount, plus the transportation cost of the same supplier voucher)
-        with the profit the owner set added. This is the same suggestion the customer-order form offers
-        when the selling price is typed. `stock_code` is the product's code, e.g. D4001."""
-        from app.wholesale.services.pricing import suggest_price
-
-        got = suggest_price(db, user.branch_id, stock_code)
-        sources.append(
-            ToolSource(
-                "get_wholesale_price_suggestion",
-                "Wholesale selling price",
-                branch="Wholesale",
-                as_of=date.today().isoformat(),
-                route="products",
-            )
-        )
-        if got is None:
-            return (
-                f"No suggested price for {stock_code}: no supplier voucher has a buying price for it, "
-                "or the profit set in Settings gives no price."
-            )
-        profit = (
-            f"{got['profit_value']:g}% of the selling price"
-            if got["profit_kind"] == "percent"
-            else f"{_ks(got['profit_value'])} on every set"
-        )
-        transport = (
-            f"transport {_ks(got['transport_per_set'])} a set"
-            if got["transport_per_set"] > 0
-            else "no transport cost written down yet for that voucher"
-        )
-        return (
-            f"Suggested selling price for {got['stock_code']} {got['description']}: {_ks(got['price_per_set'])} a set.\n"
-            f"Cost {_ks(got['buying_per_set'])} a set (buying price after the supplier's discount, from voucher "
-            f"{got['voucher_no']}, {got['supplier']}) + {transport}; profit {profit}. "
-            "It is a suggestion only: the order line keeps whatever price is typed."
-        )
-
-    @tool
     def get_wholesale_collection_priorities() -> str:
         """Which wholesale customers to ask for money first. Money that has waited more than 30 days comes
         first, the customer with the most of it first; then everyone else, the largest balance first. Each
@@ -396,8 +356,8 @@ def build_wholesale_dashboard_tools(db: Session, user: User, sources: list[ToolS
 
     @tool
     def get_wholesale_price_options(stock_code: str) -> str:
-        """Prices to choose between for one wholesale product, per set: what it costs (the latest buying price
-        after the supplier's discount, plus that voucher's transport cost per set), the price that earns 10, 15,
+        """Prices to choose between for one wholesale product, per pair: what it costs (the latest buying price
+        after the supplier's discount, plus that voucher's transport cost per pair), the price that earns 10, 15,
         20, 25 and 30 percent of the selling price as profit, and how the prices already in use compare: the
         product's default selling price and the last price quoted to a customer. Use it for "what should I
         sell X for", "is my price too low". `stock_code` is the product's code."""
@@ -413,28 +373,24 @@ def build_wholesale_dashboard_tools(db: Session, user: User, sources: list[ToolS
         if got is None:
             return f"No price options for {stock_code}: no supplier voucher has a buying price for it."
         transport = (
-            f" + transport {_ks(got['transport_per_set'])}" if got["transport_per_set"] > 0
+            f" + transport {_ks(got['transport_per_pair'])}" if got["transport_per_pair"] > 0
             else " (no transport cost written down yet)"
         )
         lines = [
-            f"{got['stock_code']} {got['description']}: it costs {_ks(got['cost_per_set'])} a set "
-            f"(buying price {_ks(got['buying_per_set'])} after the supplier's discount{transport}; voucher "
+            f"{got['stock_code']} {got['description']}: it costs {_ks(got['cost_per_pair'])} a pair "
+            f"(buying price {_ks(got['buying_per_pair'])} after the supplier's discount{transport}; voucher "
             f"{got['voucher_no']}, {got['supplier']}).",
             "Price that earns this share of the selling price as profit:",
         ]
-        lines += [f"- {o['margin_pct']}%: {_ks(o['price_per_set'])} a set" for o in got["options"]]
+        lines += [f"- {o['margin_pct']}%: {_ks(o['price_per_pair'])} a pair" for o in got["options"]]
         used = []
         if got["last_quoted"]:
-            used.append(f"last quoted to a customer {_ks(got['last_quoted'])} ({got['last_quoted_margin_pct']:.0f}% profit)")
+            used.append(f"last quoted to a customer {_ks(got['last_quoted'])} a pair ({got['last_quoted_margin_pct']:.0f}% profit)")
         if got["default_price"]:
-            used.append(f"default selling price {_ks(got['default_price'])} ({got['default_margin_pct']:.0f}% profit)")
+            used.append(f"default selling price {_ks(got['default_price'])} a pair ({got['default_margin_pct']:.0f}% profit)")
         lines.append("Prices in use: " + ("; ".join(used) if used else "none yet") + ".")
-        rule = (
-            f"{got['profit_value']:g}% of the selling price" if got["profit_kind"] == "percent"
-            else f"{_ks(got['profit_value'])} on every set"
-        )
         lines.append(
-            f"The profit set in Settings is {rule}. Prices are rounded up to the next 10 Ks. A profit is a share of "
+            "Prices are rounded up to the next 10 Ks. A profit is a share of "
             "the selling price. It is a guide: nothing is changed."
         )
         return "\n".join(lines)
@@ -444,7 +400,6 @@ def build_wholesale_dashboard_tools(db: Session, user: User, sources: list[ToolS
         get_wholesale_cost,
         get_wholesale_inventory,
         get_wholesale_customers,
-        get_wholesale_price_suggestion,
         get_wholesale_price_options,
         get_wholesale_collection_priorities,
     ]

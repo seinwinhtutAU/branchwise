@@ -163,8 +163,16 @@ export function TodayRow({
   return (
     <div
       data-explain=""
+      role="button"
+      tabIndex={0}
       onClick={onClick}
-      className="group relative flex cursor-pointer items-center gap-3 px-4 py-2.5 text-[13px] transition-colors hover:bg-bg-subtle/80"
+      onKeyDown={(e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          onClick();
+        }
+      }}
+      className="group relative flex cursor-pointer items-center gap-3 px-4 py-2.5 text-[13px] transition-colors hover:bg-bg-subtle/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-brand"
     >
       <div className="min-w-0 flex-1">
         <div className="truncate font-semibold">{title}</div>
@@ -189,7 +197,7 @@ export function TodayRow({
           )
         )}
       </div>
-      <div className="flex w-[130px] shrink-0 justify-end">
+      <div className="flex shrink-0 justify-end">
         <button
           type="button"
           onClick={(e) => {

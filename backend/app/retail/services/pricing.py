@@ -1,5 +1,5 @@
 from bisect import bisect_right
-from datetime import date
+from datetime import date, datetime, time, timedelta
 from typing import Callable, Literal
 
 from sqlalchemy.orm import Session
@@ -30,7 +30,13 @@ PURCHASE_LOOKBACK_WINDOW_DAYS = DEFAULT_SETTINGS["purchase_lookback_window_days"
 STOCK_LOOKBACK_WINDOW_DAYS = DEFAULT_SETTINGS["stock_lookback_window_days"]
 
 
-def purchase_price_history(db: Session, product_ids: set[str]) -> PriceHistory:
+def purchase_price_history(
+    db: Session,
+    product_ids: set[str],
+    *,
+    date_from: date | None = None,
+    date_to: date | None = None,
+) -> PriceHistory:
     """Every known purchase buying price per product, oldest first.
 
     One bulk query for however many products are asked about, rather than one query per
@@ -39,7 +45,7 @@ def purchase_price_history(db: Session, product_ids: set[str]) -> PriceHistory:
     if not product_ids:
         return {}
 
-    rows = (
+    query = (
         db.query(
             PurchaseLine.product_id, Purchase.purchase_date, PurchaseLine.buying_price
         )
@@ -48,32 +54,43 @@ def purchase_price_history(db: Session, product_ids: set[str]) -> PriceHistory:
             PurchaseLine.product_id.in_(product_ids),
             PurchaseLine.buying_price.isnot(None),
         )
-        .order_by(PurchaseLine.product_id, Purchase.purchase_date)
-        .all()
     )
+    if date_from is not None:
+        query = query.filter(Purchase.purchase_date >= date_from)
+    if date_to is not None:
+        query = query.filter(Purchase.purchase_date <= date_to)
+    rows = query.order_by(PurchaseLine.product_id, Purchase.purchase_date).all()
     history: PriceHistory = {}
     for product_id, purchase_date, buying_price in rows:
-        history.setdefault(product_id, []).append((purchase_date, buying_price))
+        history.setdefault(product_id, []).append((purchase_date, float(buying_price)))
     return history
 
 
-def stock_level_price_history(db: Session, product_ids: set[str]) -> PriceHistory:
+def stock_level_price_history(
+    db: Session,
+    product_ids: set[str],
+    *,
+    date_from: date | None = None,
+    date_to: date | None = None,
+) -> PriceHistory:
     """Every known inventory-snapshot buying price per product, oldest first. See
     purchase_price_history for why this is a bulk query rather than per-product."""
     if not product_ids:
         return {}
 
-    rows = (
-        db.query(StockLevel.product_id, StockLevel.snapshot_at, StockLevel.buying_price)
-        .filter(
-            StockLevel.product_id.in_(product_ids), StockLevel.buying_price.isnot(None)
-        )
-        .order_by(StockLevel.product_id, StockLevel.snapshot_at)
-        .all()
+    query = db.query(
+        StockLevel.product_id, StockLevel.snapshot_at, StockLevel.buying_price
+    ).filter(
+        StockLevel.product_id.in_(product_ids), StockLevel.buying_price.isnot(None)
     )
+    if date_from is not None:
+        query = query.filter(StockLevel.snapshot_at >= datetime.combine(date_from, time.min))
+    if date_to is not None:
+        query = query.filter(StockLevel.snapshot_at <= datetime.combine(date_to, time.max))
+    rows = query.order_by(StockLevel.product_id, StockLevel.snapshot_at).all()
     history: PriceHistory = {}
     for product_id, snapshot_at, buying_price in rows:
-        history.setdefault(product_id, []).append((snapshot_at.date(), buying_price))
+        history.setdefault(product_id, []).append((snapshot_at.date(), float(buying_price)))
     return history
 
 
@@ -175,7 +192,11 @@ def point_in_time_buying_price(
 
 
 def sale_line_pricer(
-    db: Session, product_ids: set[str]
+    db: Session,
+    product_ids: set[str],
+    *,
+    date_from: date | None = None,
+    date_to: date | None = None,
 ) -> Callable[[str, date], tuple[float | None, BuyingPriceSource | None]]:
     """Everything point_in_time_buying_price needs, fetched once for a whole result
     set: both price histories for `product_ids` (bulk queries) and the three
@@ -183,11 +204,22 @@ def sale_line_pricer(
     callable so the Sale tab, Data Overview, the Warning page's sale-numeric check,
     and the Cost dashboard all price sale lines through identical plumbing instead
     of each repeating it."""
-    purchase_history = purchase_price_history(db, product_ids)
-    stock_history = stock_level_price_history(db, product_ids)
     forward_fallback_window_days = get_stock_forward_fallback_window_days(db)
     purchase_lookback_window_days = get_purchase_lookback_window_days(db)
     stock_lookback_window_days = get_stock_lookback_window_days(db)
+
+    purchase_history = purchase_price_history(
+        db,
+        product_ids,
+        date_from=(date_from - timedelta(days=purchase_lookback_window_days)) if date_from else None,
+        date_to=date_to,
+    )
+    stock_history = stock_level_price_history(
+        db,
+        product_ids,
+        date_from=(date_from - timedelta(days=stock_lookback_window_days)) if date_from else None,
+        date_to=(date_to + timedelta(days=forward_fallback_window_days)) if date_to else None,
+    )
 
     def price(product_id: str, as_of: date) -> tuple[float | None, BuyingPriceSource | None]:
         return point_in_time_buying_price(

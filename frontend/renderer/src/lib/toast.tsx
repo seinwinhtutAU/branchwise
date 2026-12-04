@@ -9,7 +9,7 @@ import { ToastContext, type ShowToast } from "./useToast";
 const AUTO_DISMISS_MS: Record<ToastVariant, number> = {
   success: 4000,
   info: 4000,
-  error: 7000,
+  error: 15000,
 };
 
 export function ToastProvider({
@@ -46,7 +46,7 @@ export function ToastProvider({
   return (
     <ToastContext.Provider value={show}>
       {children}
-      <div className="fixed top-4 right-4 z-[60] flex flex-col gap-2 items-end">
+      <div className="fixed bottom-4 right-4 z-[60] flex flex-col gap-2 items-end">
         {toasts.map((t) => (
           <Toast key={t.id} {...t} onDismiss={dismiss} />
         ))}

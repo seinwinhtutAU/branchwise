@@ -41,21 +41,6 @@ class PurchasingBufferMonths(BaseModel):
     c: float = Field(ge=0.1, le=24.0)
 
 
-class WholesaleProfit(BaseModel):
-    """The profit the wholesale order form suggests: a share of the selling price or a Kyat
-    amount on every set. Sent whole, like the other grouped settings."""
-
-    kind: Literal["percent", "amount"]
-    value: float = Field(ge=0)
-
-    @field_validator("value")
-    @classmethod
-    def _percent_is_under_a_hundred(cls, value: float, info) -> float:
-        if info.data.get("kind") == "percent" and value >= 100:
-            raise ValueError("A profit percentage must be under 100")
-        return value
-
-
 class AppSettingsUpdate(BaseModel):
     # Every field is optional so a PUT can update just one setting without having to
     # resend every other one — omitted fields are left untouched.
@@ -87,7 +72,6 @@ class AppSettingsUpdate(BaseModel):
     # app/wholesale/services/currency.py for where a line's own saved rate is used
     # instead of this "current" one once the line exists.
     today_exchange_rates: dict[str, str] | None = None
-    wholesale_profit: WholesaleProfit | None = None
 
     @field_validator("today_exchange_rates")
     @classmethod
@@ -107,6 +91,20 @@ class AppSettingsUpdate(BaseModel):
                 raise ValueError(f"Exchange rate for {upper} must be greater than zero")
             validated[upper] = str(parsed)
         return validated
+
+
+class TodayExchangeRatesUpdate(BaseModel):
+    """The one business-wide setting a wholesale manager may update from Today."""
+
+    today_exchange_rates: dict[str, str]
+
+    @field_validator("today_exchange_rates")
+    @classmethod
+    def _validate_exchange_rates(cls, value: dict[str, str]) -> dict[str, str]:
+        # Keep this route's validation identical to the general settings route. Creating
+        # an AppSettingsUpdate lets the validator remain the one source of the business
+        # rule without granting access to any of its other fields.
+        return AppSettingsUpdate._validate_exchange_rates(value) or {}
 
 
 @router.get("/theme")
@@ -151,5 +149,22 @@ def update_settings(
     # response_cache's key doesn't track settings changes (there's no cheap version
     # number for them the way there is for imports) — a setting like the Branch Health
     # weights changing is rare and admin-only, so a full clear is simpler than adding one.
+    response_cache.clear()
+    return get_all_settings(db)
+
+
+@router.put("/today-exchange-rates")
+def update_today_exchange_rates(
+    payload: TodayExchangeRatesUpdate,
+    user: User = Depends(get_current_app_user),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Let the wholesale team set today's THB rate without opening wider settings."""
+    if user.role not in (UserRole.WHOLESALE, UserRole.ADMIN, UserRole.DEVELOPMENT):
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN,
+            "Only wholesale management, an admin, or development can change today's exchange rates",
+        )
+    set_setting(db, "today_exchange_rates", payload.today_exchange_rates)
     response_cache.clear()
     return get_all_settings(db)

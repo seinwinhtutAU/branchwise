@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { NamedInput } from "../shared/NamedInput";
+import { createPortal } from "react-dom";
 import { Button } from "@renderer/components/ui/Button";
 import { Input } from "@renderer/components/ui/Input";
 import { useToast } from "@renderer/lib/useToast";
@@ -22,9 +22,13 @@ import {
   type Shipment,
   type ShipmentStop,
 } from "@renderer/components/features/wholesale/delivery/shipments";
-import { useWholesale } from "@renderer/components/features/wholesale/shared/store";
 import { DestinationForm } from "./DestinationForm";
-import { ShipmentMap, type GateCount, type MapDelivery } from "./ShipmentMap";
+import {
+  ShipmentMap,
+  type GateCount,
+  type MapDelivery,
+  type RouteWarehouseNode,
+} from "./ShipmentMap";
 
 /** The fields a save would send, as one string: two shipments with the same one are the same. */
 function fingerprint(shipment: Shipment): string {
@@ -107,6 +111,8 @@ function InlineField({
  */
 export function ShipmentDetail({
   shipment: serverShipment,
+  isActive = true,
+  resetKey,
   onSave,
   actions,
   onSaveControl,
@@ -115,9 +121,14 @@ export function ShipmentDetail({
   siblings,
   onSelectShipment,
   counts,
+  warehousesByStopId,
   delivery,
+  voucherPairs,
+  toolbarTarget,
 }: {
   shipment: Shipment;
+  isActive?: boolean;
+  resetKey?: number;
   /** Saves the shipment; the saved copy comes back when the server has it. */
   onSave: (shipment: Shipment) => Promise<Shipment | void>;
   /** Buttons shown at the right end of the fields row. */
@@ -132,22 +143,35 @@ export function ShipmentDetail({
   siblings?: Shipment[];
   /** Another shipment was clicked on the map. */
   onSelectShipment?: (shipmentId: string) => void;
-  /** What each counted place has counted so far, by stop id. */
+  /** What each counted place has received so far, by stop id. */
   counts?: Record<string, GateCount>;
+  /** Auto-generated Warehouse nodes after Receiving Gate stops. */
+  warehousesByStopId?: Record<string, RouteWarehouseNode[]>;
   /** What can be delivered from a gate or warehouse. */
   delivery?: MapDelivery;
+  /** Expected total pairs from the linked supplier voucher, if available. */
+  voucherPairs?: number;
+  /** Optional host element to render the inline shipment fields into (e.g. next to page tabs). */
+  toolbarTarget?: HTMLElement | null;
 }): React.JSX.Element {
   const showToast = useToast();
   const [draft, setDraft] = useState<Shipment>(serverShipment);
   const [saving, setSaving] = useState(false);
   const [tried, setTried] = useState(false);
   const [editing, setEditing] = useState<Editing>(null);
+  const lastResetKey = useRef(resetKey);
+  useEffect(() => {
+    if (lastResetKey.current !== resetKey) {
+      lastResetKey.current = resetKey;
+      setDraft(serverShipment);
+      setEditing(null);
+    }
+  }, [resetKey, serverShipment]);
   // The strip that names a new stop or route opens under the map: bring it into view.
   const formRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (editing) formRef.current?.scrollIntoView({ block: "nearest" });
   }, [editing]);
-  const { vouchers } = useWholesale();
 
   const dirty = fingerprint(draft) !== fingerprint(serverShipment);
   const dirtyRef = useRef(false);
@@ -182,12 +206,9 @@ export function ShipmentDetail({
     other.shipment_id === draft.shipment_id ? draft : other,
   );
 
-  const voucher = vouchers.find(
-    (entry) => entry.voucher_no === draft.voucher_no,
-  );
   const quantityMismatch =
-    voucher && shipmentPairs(draft) !== voucher.total_quantity_pairs
-      ? `The voucher says ${formatSets(voucher.total_quantity_pairs)}.`
+    voucherPairs !== undefined && shipmentPairs(draft) !== voucherPairs
+      ? `The voucher says ${formatSets(voucherPairs)}.`
       : undefined;
   function problem(): string | null {
     if (!draft.carrier_name.trim()) return "Enter a carrier name.";
@@ -206,6 +227,7 @@ export function ShipmentDetail({
     const over = draft.stops.find(
       (stop) =>
         !stop.counted &&
+        !stop.is_gate &&
         stop.packages_received >
           stop.packages_sent +
             (stop.extra_parents ?? []).reduce(
@@ -270,20 +292,22 @@ export function ShipmentDetail({
 
   useEffect(() => {
     function handleKeyDown(e: KeyboardEvent): void {
-      if ((e.metaKey || e.ctrlKey) && e.key === "s") {
+      if (isActive && (e.metaKey || e.ctrlKey) && e.key === "s") {
         e.preventDefault();
         if (dirtyRef.current) void saveRef.current();
       }
     }
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, []);
+  }, [isActive]);
+
+  const onDraftChangeRef = useRef(onDraftChange);
+  onDraftChangeRef.current = onDraftChange;
 
   useEffect(() => {
-    onDraftChange?.(dirty ? draft : null);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    onDraftChangeRef.current?.(dirty ? draft : null);
   }, [dirty, draft]);
-  useEffect(() => () => onDraftChange?.(null), []);
+  useEffect(() => () => onDraftChangeRef.current?.(null), []);
 
   useEffect(() => {
     onSaveControl?.({
@@ -315,261 +339,229 @@ export function ShipmentDetail({
       : (draft.stops.find((stop) => stop.stop_id === stopId)?.stop_name ??
         draft.carrier_name);
 
+  const fields = (
+    <>
+      <InlineField label="Shipment date">
+        <Input
+          aria-label="Shipment date"
+          required
+          size="sm"
+          type="date"
+          className={EDITABLE}
+          value={draft.sent_on}
+          onChange={(event) => apply({ sent_on: event.target.value })}
+          error={
+            tried && !draft.sent_on.trim()
+              ? "Choose a shipment date."
+              : undefined
+          }
+        />
+      </InlineField>
+      <InlineField label="Supplier packages" required={false}>
+        <Input
+          aria-label="Supplier packages"
+          size="sm"
+          inputMode="numeric"
+          placeholder="From the shipment"
+          className={cn(EDITABLE, "w-20")}
+          value={draft.total_packages ? String(draft.total_packages) : ""}
+          onChange={(event) => {
+            const next =
+              parseInt(event.target.value.replace(/\D/g, ""), 10) || 0;
+            // Everything was handed to the cargo company: that follows.
+            const handedAll =
+              draft.packages_sent_by_cargo === draft.total_packages;
+            setDraft((current) =>
+              normaliseFlow(
+                handedAll
+                  ? withCargoSent(
+                      { ...current, total_packages: next },
+                      next,
+                    )
+                  : { ...current, total_packages: next },
+              ),
+            );
+          }}
+        />
+      </InlineField>
+      <InlineField label="Carrier" required={false}>
+        <Input
+          aria-label="Carrier"
+          size="sm"
+          placeholder="Carrier name"
+          className={cn(EDITABLE, "w-40")}
+          value={draft.carrier_name}
+          onChange={(event) => apply({ carrier_name: event.target.value })}
+        />
+      </InlineField>
+      {(dirty || actions) && (
+        <div className={cn("flex items-center gap-2", !toolbarTarget && "ml-auto")}>
+          {dirty && (
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => setDraft(serverShipment)}
+              disabled={saving}
+              className="h-7 text-xs"
+            >
+              Discard edits
+            </Button>
+          )}
+          {actions}
+        </div>
+      )}
+    </>
+  );
+
   return (
     <div className="flex flex-col gap-3">
-      <div className="flex flex-col gap-6">
-        <div className="flex flex-col gap-3 [&>section+section]:mt-4 [&>section+section]:border-t [&>section+section]:border-border [&>section+section]:pt-6">
-          <section>
-            <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs [&_label]:whitespace-nowrap">
-              <InlineField label="Carrier">
-                <NamedInput
-                  list="carriers"
-                  noun="carrier"
-                  label="Carrier"
-                  bare
-                  required
-                  size="sm"
-                  placeholder="e.g. Apex Logistics"
-                  value={draft.carrier_name}
-                  onChange={(next) => apply({ carrier_name: next })}
-                  error={
-                    tried && !draft.carrier_name.trim()
-                      ? "Enter a carrier name."
-                      : undefined
-                  }
-                />
-              </InlineField>
-              <InlineField label="Shipment date">
-                <Input
-                  aria-label="Shipment date"
-                  required
-                  size="sm"
-                  type="date"
-                  className={EDITABLE}
-                  value={draft.sent_on}
-                  onChange={(event) => apply({ sent_on: event.target.value })}
-                  error={
-                    tried && !draft.sent_on.trim()
-                      ? "Choose a shipment date."
-                      : undefined
-                  }
-                />
-              </InlineField>
-              <InlineField label="Packages" required={false}>
-                <Input
-                  aria-label="Packages"
-                  size="sm"
-                  inputMode="numeric"
-                  placeholder="From the shipment"
-                  className={cn(EDITABLE, "w-24")}
-                  value={
-                    draft.total_packages ? String(draft.total_packages) : ""
-                  }
-                  onChange={(event) => {
-                    const next =
-                      parseInt(event.target.value.replace(/\D/g, ""), 10) || 0;
-                    // Everything was handed to the cargo company: that follows.
-                    const handedAll =
-                      draft.packages_sent_by_cargo === draft.total_packages;
-                    setDraft((current) =>
-                      normaliseFlow(
-                        handedAll
-                          ? withCargoSent(
-                              { ...current, total_packages: next },
-                              next,
-                            )
-                          : { ...current, total_packages: next },
-                      ),
-                    );
-                  }}
-                />
-              </InlineField>
-              {actions && (
-                <div className="ml-auto flex items-center gap-2">{actions}</div>
-              )}
-            </div>
-          </section>
-
-          <section>
-            <div className="mb-3">
-              <h3 className="mb-0 text-xs font-semibold uppercase tracking-wide text-text-muted">
-                Where the packages are
-              </h3>
-            </div>
-            <p className="mb-2 text-xs text-text-muted">
-              Click a place to say how many packages reached it. Click the truck
-              on a road to say how many were sent, who carried them, or to add a
-              stop on that road. A place can only get as many as were sent to
-              it.
-            </p>
-            {quantityMismatch && (
-              <p className="mb-3 text-xs text-warning">{quantityMismatch}</p>
-            )}
-            <ShipmentMap
-              supplierName={draft.supplier_name}
-              shipments={lanes}
-              selectedId={draft.shipment_id}
-              counts={counts ?? {}}
-              delivery={delivery}
-              onSelect={(id) => onSelectShipment?.(id)}
-              actions={{
-                // Fewer sent than had arrived: what arrived comes down with it.
-                onStopSent: (stopId, next) => {
-                  const stop = draft.stops.find((s) => s.stop_id === stopId);
-                  setStop(stopId, {
-                    packages_sent: next,
-                    ...(stop && !stop.counted && stop.packages_received > next
-                      ? { packages_received: next }
-                      : {}),
-                  });
-                },
-                onCargoChange: (name) => apply({ carrier_name: name }),
-                onStopArrived: (stopId, next) =>
-                  setStop(stopId, { packages_received: next }),
-                onStopChange: (stopId, patch) => setStop(stopId, patch),
-                onOpenCount,
-                onInsertOnLink: (fromId, toId) =>
-                  setEditing({ kind: "insertLink", fromId, toId }),
-                onLinkAdd: (fromId, toId) =>
-                  setDraft((current) =>
-                    normaliseFlow(addLink(current, fromId, toId)),
-                  ),
-                onLinkChange: (toId, fromId, patch) =>
-                  setDraft((current) =>
-                    normaliseFlow({
-                      ...current,
-                      stops: current.stops.map((stop) =>
-                        stop.stop_id === toId
-                          ? {
-                              ...stop,
-                              extra_parents: (stop.extra_parents ?? []).map(
-                                (link) =>
-                                  link.from_stop_id === fromId
-                                    ? { ...link, ...patch }
-                                    : link,
-                              ),
-                            }
-                          : stop,
-                      ),
-                    }),
-                  ),
-                onLinkRemove: (toId, fromId) =>
-                  setDraft((current) =>
-                    normaliseFlow({
-                      ...current,
-                      stops: current.stops.map((stop) =>
-                        stop.stop_id === toId
-                          ? {
-                              ...stop,
-                              extra_parents: (stop.extra_parents ?? []).filter(
-                                (link) => link.from_stop_id !== fromId,
-                              ),
-                            }
-                          : stop,
-                      ),
-                    }),
-                  ),
-                onRemove: (stopId) =>
-                  setDraft((current) =>
-                    normaliseFlow(removeStop(current, stopId)),
-                  ),
-                onInsert: (parentId, childId) =>
-                  setEditing({ kind: "insert", parentId, childId }),
-                onAddRoute: (fromId) => setEditing({ kind: "route", fromId }),
-              }}
-            />
-            <div ref={formRef}>
-              {editing?.kind === "insert" && (
-                <DestinationForm
-                  title={`New place between ${nameOf(editing.parentId)} and ${nameOf(editing.childId)}`}
-                  submitLabel="Add place"
-                  askCarrier={editing.parentId !== null}
-                  taken={draft.stops.map((stop) => stop.stop_name)}
-                  onSubmit={(stopName, carrierName) => {
-                    setDraft((current) =>
-                      normaliseFlow(
-                        insertStop(
-                          current,
-                          editing.parentId,
-                          newStop(editing.parentId, stopName, carrierName),
-                          editing.childId,
-                        ),
-                      ),
-                    );
-                    setEditing(null);
-                  }}
-                  onCancel={() => setEditing(null)}
-                />
-              )}
-              {editing?.kind === "insertLink" && (
-                <DestinationForm
-                  title={`New place between ${nameOf(editing.fromId)} and ${nameOf(editing.toId)}`}
-                  submitLabel="Add place"
-                  taken={draft.stops.map((stop) => stop.stop_name)}
-                  onSubmit={(stopName, carrierName) => {
-                    setDraft((current) =>
-                      normaliseFlow(
-                        insertOnLink(
-                          current,
-                          editing.fromId,
-                          editing.toId,
-                          newStop(editing.fromId, stopName, carrierName),
-                        ),
-                      ),
-                    );
-                    setEditing(null);
-                  }}
-                  onCancel={() => setEditing(null)}
-                />
-              )}
-              {editing?.kind === "route" && (
-                <DestinationForm
-                  title={`Another route from ${nameOf(editing.fromId)}: where does it end?`}
-                  submitLabel="Add route"
-                  askCarrier={editing.fromId !== null}
-                  askKind
-                  taken={draft.stops.map((stop) => stop.stop_name)}
-                  onSubmit={(stopName, carrierName, isGate) => {
-                    setDraft((current) =>
-                      normaliseFlow(
-                        insertStop(
-                          current,
-                          editing.fromId,
-                          newStop(
-                            editing.fromId,
-                            stopName,
-                            carrierName,
-                            isGate,
-                          ),
-                        ),
-                      ),
-                    );
-                    setEditing(null);
-                  }}
-                  onCancel={() => setEditing(null)}
-                />
-              )}
-            </div>
-          </section>
-          {dirty && (
-            <div className="flex items-center justify-between rounded-xl border border-warning/40 bg-warning-subtle px-4 py-3 text-xs">
-              <span className="font-medium text-text-primary">
-                You have unsaved changes to this shipment. Use Save changes at
-                the top.
-              </span>
-              <div className="flex items-center gap-2">
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  onClick={() => setDraft(serverShipment)}
-                  disabled={saving}
-                >
-                  Discard
-                </Button>
-              </div>
-            </div>
-          )}
+      {toolbarTarget !== undefined ? (
+        isActive && toolbarTarget ? createPortal(fields, toolbarTarget) : null
+      ) : (
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-2 pb-1 text-xs [&_label]:whitespace-nowrap">
+          {fields}
         </div>
+      )}
+
+      {quantityMismatch && (
+        <p className="text-xs text-warning">{quantityMismatch}</p>
+      )}
+      <ShipmentMap
+        supplierName={draft.supplier_name}
+        isActive={isActive}
+        shipments={lanes}
+        selectedId={draft.shipment_id}
+        counts={counts ?? {}}
+        warehousesByStopId={warehousesByStopId}
+        delivery={delivery}
+        onSelect={(id) => onSelectShipment?.(id)}
+        actions={{
+          // Fewer sent than had arrived: what arrived comes down with it.
+          onStopSent: (stopId, next) => {
+            const stop = draft.stops.find((s) => s.stop_id === stopId);
+            setStop(stopId, {
+              packages_sent: next,
+              ...(stop && !stop.counted && stop.packages_received > next
+                ? { packages_received: next }
+                : {}),
+            });
+          },
+          onCargoChange: (name) => apply({ carrier_name: name }),
+          onStopArrived: (stopId, next) =>
+            setStop(stopId, { packages_received: next }),
+          onStopChange: (stopId, patch) => setStop(stopId, patch),
+          onOpenCount,
+          onInsertOnLink: (fromId, toId) =>
+            setEditing({ kind: "insertLink", fromId, toId }),
+          onLinkAdd: (fromId, toId) =>
+            setDraft((current) => normaliseFlow(addLink(current, fromId, toId))),
+          onLinkChange: (toId, fromId, patch) =>
+            setDraft((current) =>
+              normaliseFlow({
+                ...current,
+                stops: current.stops.map((stop) =>
+                  stop.stop_id === toId
+                    ? {
+                        ...stop,
+                        extra_parents: (stop.extra_parents ?? []).map((link) =>
+                          link.from_stop_id === fromId
+                            ? { ...link, ...patch }
+                            : link,
+                        ),
+                      }
+                    : stop,
+                ),
+              }),
+            ),
+          onLinkRemove: (toId, fromId) =>
+            setDraft((current) =>
+              normaliseFlow({
+                ...current,
+                stops: current.stops.map((stop) =>
+                  stop.stop_id === toId
+                    ? {
+                        ...stop,
+                        extra_parents: (stop.extra_parents ?? []).filter(
+                          (link) => link.from_stop_id !== fromId,
+                        ),
+                      }
+                    : stop,
+                ),
+              }),
+            ),
+          onRemove: (stopId) =>
+            setDraft((current) => normaliseFlow(removeStop(current, stopId))),
+          onInsert: (parentId, childId) =>
+            setEditing({ kind: "insert", parentId, childId }),
+          onAddRoute: (fromId) => setEditing({ kind: "route", fromId }),
+        }}
+      />
+      <div ref={formRef}>
+        {editing?.kind === "insert" && (
+          <DestinationForm
+            title={`New place between ${nameOf(editing.parentId)} and ${nameOf(editing.childId)}`}
+            submitLabel="Add place"
+            askCarrier={editing.parentId !== null}
+            taken={draft.stops.map((stop) => stop.stop_name)}
+            onSubmit={(stopName, carrierName) => {
+              setDraft((current) =>
+                normaliseFlow(
+                  insertStop(
+                    current,
+                    editing.parentId,
+                    newStop(editing.parentId, stopName, carrierName),
+                    editing.childId,
+                  ),
+                ),
+              );
+              setEditing(null);
+            }}
+            onCancel={() => setEditing(null)}
+          />
+        )}
+        {editing?.kind === "insertLink" && (
+          <DestinationForm
+            title={`New place between ${nameOf(editing.fromId)} and ${nameOf(editing.toId)}`}
+            submitLabel="Add place"
+            taken={draft.stops.map((stop) => stop.stop_name)}
+            onSubmit={(stopName, carrierName) => {
+              setDraft((current) =>
+                normaliseFlow(
+                  insertOnLink(
+                    current,
+                    editing.fromId,
+                    editing.toId,
+                    newStop(editing.fromId, stopName, carrierName),
+                  ),
+                ),
+              );
+              setEditing(null);
+            }}
+            onCancel={() => setEditing(null)}
+          />
+        )}
+        {editing?.kind === "route" && (
+          <DestinationForm
+            title={`Another route from ${nameOf(editing.fromId)}: where does it end?`}
+            submitLabel="Add route"
+            askCarrier={editing.fromId !== null}
+            askKind
+            taken={draft.stops.map((stop) => stop.stop_name)}
+            onSubmit={(stopName, carrierName, isGate) => {
+              setDraft((current) =>
+                normaliseFlow(
+                  insertStop(
+                    current,
+                    editing.fromId,
+                    newStop(editing.fromId, stopName, carrierName, isGate),
+                  ),
+                ),
+              );
+              setEditing(null);
+            }}
+            onCancel={() => setEditing(null)}
+          />
+        )}
       </div>
     </div>
   );

@@ -45,7 +45,7 @@ function CurrentInventorySummary({
         </div>
         <div className="px-4 py-4 sm:py-5">
           <div className="text-xs font-semibold uppercase tracking-wider text-text-muted">
-            Allocated
+            Customer needs
           </div>
           <div className="mt-1 text-xl font-bold tabular-nums tracking-tight text-brand">
             {formatSets(allocated)}

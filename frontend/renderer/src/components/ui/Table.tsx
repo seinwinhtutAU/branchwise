@@ -29,12 +29,16 @@ export function TableContainer({
   return (
     <div
       style={style}
+      tabIndex={0}
+      aria-label="Table. Scroll horizontally to see additional columns."
       className={cn(
-        "w-full overflow-x-auto rounded-md border border-border shadow-xs",
+        "relative w-full min-w-0 max-w-full overflow-x-auto overscroll-x-contain rounded-md border border-border shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand focus-visible:ring-inset",
         className,
       )}
     >
-      <table className="w-full text-sm border-collapse">{children}</table>
+      <table className="w-full min-w-full text-sm border-collapse">
+        {children}
+      </table>
     </div>
   );
 }

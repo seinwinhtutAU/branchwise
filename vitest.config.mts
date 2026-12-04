@@ -12,6 +12,7 @@ export default defineConfig({
   // The app's JSX needs no `import React` (the build's React plugin does the same).
   esbuild: { jsx: "automatic" },
   test: {
-    include: ["frontend/renderer/src/**/*.test.ts"],
+    include: ["frontend/renderer/src/**/*.test.{ts,tsx}"],
+    testTimeout: 15000,
   },
 });

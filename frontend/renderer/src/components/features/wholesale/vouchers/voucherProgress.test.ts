@@ -58,7 +58,7 @@ describe("voucherProgress", () => {
   it("follows sets counted at the warehouse once the goods are counted", () => {
     const p = voucherProgress({
       ...base,
-      stage: "Partly moved to warehouse",
+      stage: "Partly stocked in warehouse",
       voucher: voucher({
         received_quantity_pairs: 312,
         to_move_pairs: 120,
@@ -71,7 +71,7 @@ describe("voucherProgress", () => {
   it("writes only the sets once the goods are moved", () => {
     const p = voucherProgress({
       ...base,
-      stage: "Moved to warehouse",
+      stage: "Stocked in warehouse",
       voucher: voucher({ received_quantity_pairs: 312 }),
     });
     expect(p.text).toBe("52 sets");

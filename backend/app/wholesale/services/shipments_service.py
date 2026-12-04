@@ -46,6 +46,39 @@ def list_shipments(db: Session, branch_id: str | None) -> list[Shipment]:
     return query.order_by(Shipment.sent_on.desc(), Shipment.shipment_no.desc()).all()
 
 
+def list_shipments_page(
+    db: Session,
+    branch_id: str | None,
+    *,
+    search: str = "",
+    voucher_no: str | None = None,
+    shipment_status: str | None = None,
+    page: int = 1,
+    page_size: int = 100,
+) -> tuple[list[Shipment], int | None]:
+    query = db.query(Shipment).options(selectinload(Shipment.stops))
+    if branch_id is not None:
+        query = query.filter(Shipment.branch_id == branch_id)
+    if voucher_no is not None and voucher_no.strip():
+        query = query.filter(Shipment.voucher_no == voucher_no.strip())
+    needle = search.strip()
+    if needle:
+        pattern = f"%{needle}%"
+        query = query.filter(
+            Shipment.shipment_no.ilike(pattern)
+            | Shipment.voucher_no.ilike(pattern)
+            | Shipment.supplier_name.ilike(pattern)
+            | Shipment.carrier_name.ilike(pattern)
+            | Shipment.stops.any(ShipmentStop.stop_name.ilike(pattern))
+        )
+    query = query.order_by(Shipment.sent_on.desc(), Shipment.shipment_no.desc())
+    if shipment_status is None:
+        total = query.count()
+        start = (page - 1) * page_size
+        return query.offset(start).limit(page_size).all(), total
+    return query.all(), None
+
+
 def get_shipment(db: Session, shipment_id: str, branch_id: str | None) -> Shipment:
     return _load(db, shipment_id, branch_id)
 
@@ -118,15 +151,16 @@ def _check_tree(stops: list[StopInput]) -> None:
 
 
 def _check_arrivals(db: Session, stops: list[StopInput], existing_ids: list[str]) -> None:
-    """No place can have more packages arrive than were sent to it. A place a receiving has
-    counted is left alone: what was counted there is a fact, whatever was sent."""
+    """Intermediate places cannot receive more packages than were sent to them (unless handled via
+    split/combine or already counted). Receiving gates may record more or fewer boxes than were
+    sent when goods were repacked on the way."""
     counted = (
         {row[0] for row in db.query(Receiving.stop_id).filter(Receiving.stop_id.in_(existing_ids)).all()}
         if existing_ids
         else set()
     )
     for stop in stops:
-        if stop.key in counted or stop.packages_sent is None:
+        if stop.is_gate or stop.key in counted or stop.packages_sent is None:
             continue
         sent = stop.packages_sent + sum(link.packages_sent for link in stop.extra_parents)
         if stop.packages_received > sent:
@@ -230,12 +264,16 @@ def _packages_sent_to(stop: ShipmentStop) -> int:
     return stop.packages_sent + sum(link.packages_sent for link in stop.links_in)
 
 
-def _sync_receiving_package_totals(db: Session, shipment: Shipment) -> None:
-    """Keep each receiving's package rows aligned with the roads that now end at its stop.
+def _sync_receiving_package_totals(
+    db: Session,
+    shipment: Shipment,
+    changed_sent_stop_ids: set[str] | None = None,
+) -> None:
+    """Keep each receiving's package rows aligned when a route edit changes the packages sent to its stop.
 
-    Route editing may split or combine boxes after a receiving was started.  The receiving's
-    package rows are the denominator for "Counted x of y", so they must reflect what was sent
-    to its gate.  Added boxes are empty; removing an already opened box is refused.
+    Stops whose incoming `packages_sent` did not change are left alone so manual package additions
+    or deletions in Receiving (e.g., 2 sent -> 3 or 1 received after repacking) are never clobbered
+    by unrelated route edits.
     """
     receivings = (
         db.query(Receiving)
@@ -257,6 +295,8 @@ def _sync_receiving_package_totals(db: Session, shipment: Shipment) -> None:
             by_stop.setdefault(stop.id, []).append(receiving)
 
     for stop_id, rows in by_stop.items():
+        if changed_sent_stop_ids is not None and stop_id not in changed_sent_stop_ids:
+            continue
         expected = _packages_sent_to(stops_by_id[stop_id])
         current = sum(len(receiving.packages) for receiving in rows)
         if current < expected:
@@ -291,6 +331,7 @@ def _sync_receiving_package_totals(db: Session, shipment: Shipment) -> None:
                 db.delete(package)
         for receiving in rows:
             receiving.total_packages = len(receiving.packages)
+        stops_by_id[stop_id].packages_received = sum(len(receiving.packages) for receiving in rows)
 
 
 def _apply_stops(db: Session, shipment: Shipment, inputs: list[StopInput]) -> None:
@@ -335,11 +376,6 @@ def _apply_stops(db: Session, shipment: Shipment, inputs: list[StopInput]) -> No
                 status.HTTP_409_CONFLICT,
                 f"{before.stop_name} has a receiving recorded at it, so its place type cannot be changed",
             )
-        if item.packages_received != counted_packages:
-            raise HTTPException(
-                status.HTTP_409_CONFLICT,
-                f"{before.stop_name} is a receiving gate, so its arrived packages are set by the receiving",
-            )
         if (
             item.package_change_kind != before.package_change_kind
             or item.packages_after_change != before.packages_after_change
@@ -348,6 +384,8 @@ def _apply_stops(db: Session, shipment: Shipment, inputs: list[StopInput]) -> No
                 status.HTTP_409_CONFLICT,
                 f"{before.stop_name} is a receiving gate, so its package handling cannot be changed from the shipment",
             )
+        # Receiving is the source of truth for counted packages at this stop, so preserve its live count.
+        item.packages_received = counted_packages
     for item in inputs:
         before = existing.get(item.key)
         if before is not None and before.is_gate and not item.is_gate:
@@ -382,7 +420,10 @@ def _apply_stops(db: Session, shipment: Shipment, inputs: list[StopInput]) -> No
             if item.is_gate and shipment.voucher_no:
                 voucher = (
                     db.query(SupplierVoucher)
-                    .filter(SupplierVoucher.voucher_no == shipment.voucher_no)
+                    .filter(
+                        SupplierVoucher.voucher_no == shipment.voucher_no,
+                        SupplierVoucher.branch_id == shipment.branch_id,
+                    )
                     .first()
                 )
                 if voucher and (not voucher.receiving_gate or voucher.receiving_gate == old_name):
@@ -423,6 +464,37 @@ def _apply_stops(db: Session, shipment: Shipment, inputs: list[StopInput]) -> No
     _check_sent_total(db, shipment)
 
 
+def _reconcile_voucher_for_shipment(
+    db: Session,
+    branch_id: str | None,
+    voucher_no: str | None,
+    *,
+    stops: list[ShipmentStop] | None = None,
+) -> None:
+    if not voucher_no:
+        return
+    voucher = (
+        db.query(SupplierVoucher)
+        .options(selectinload(SupplierVoucher.lines))
+        .filter(
+            SupplierVoucher.voucher_no == voucher_no,
+            SupplierVoucher.branch_id == branch_id,
+        )
+        .first()
+    )
+    if voucher is None:
+        return
+    if stops is not None and not (voucher.receiving_gate or "").strip():
+        gate_stop = next((s for s in stops if s.is_gate and (s.stop_name or "").strip()), None)
+        if gate_stop is not None:
+            voucher.receiving_gate = gate_stop.stop_name.strip()
+    codes = {line.stock_code for line in voucher.lines if (line.stock_code or "").strip()}
+    if codes:
+        from app.wholesale.services.receiving_allocations import reconcile_receiving_allocations
+        db.flush()
+        reconcile_receiving_allocations(db, branch_id, codes)
+
+
 def create_shipment(db: Session, branch_id: str | None, payload) -> Shipment:
     inputs = _stop_inputs([stop.model_dump() for stop in payload.stops])
     _check_tree(inputs)
@@ -430,10 +502,25 @@ def create_shipment(db: Session, branch_id: str | None, payload) -> Shipment:
     def attempt() -> Shipment:
         shipment_no = allocate_reference(db, Shipment.shipment_no, branch_id, "SHP", date.today())
         settled = _settle_sent(normalise_flow(inputs), payload.packages_sent_by_cargo)
+        from app.wholesale.services.supplier_vouchers_service import _resolve_supplier_id
+        voucher = (
+            db.query(SupplierVoucher)
+            .filter(
+                SupplierVoucher.voucher_no == payload.voucher_no,
+                SupplierVoucher.branch_id == branch_id,
+            )
+            .first()
+        ) if payload.voucher_no else None
+        resolved_supplier_id = (
+            voucher.supplier_id
+            if voucher is not None and voucher.supplier_id
+            else _resolve_supplier_id(db, None, payload.supplier_name)
+        )
         shipment = Shipment(
             branch_id=branch_id,
             shipment_no=shipment_no,
             voucher_no=payload.voucher_no,
+            supplier_id=resolved_supplier_id,
             supplier_name=payload.supplier_name,
             carrier_name=payload.carrier_name,
             sent_on=payload.sent_on,
@@ -444,16 +531,11 @@ def create_shipment(db: Session, branch_id: str | None, payload) -> Shipment:
         )
         db.add(shipment)
         _apply_stops(db, shipment, settled)
-        if payload.voucher_no:
-            voucher = (
-                db.query(SupplierVoucher)
-                .filter(SupplierVoucher.voucher_no == payload.voucher_no)
-                .first()
-            )
-            if voucher and not voucher.receiving_gate:
-                gate_stop = next((s for s in shipment.stops if s.is_gate), None)
-                if gate_stop and gate_stop.stop_name:
-                    voucher.receiving_gate = gate_stop.stop_name
+        db.flush()
+        db.expire(shipment, ["stops"])
+        _reconcile_voucher_for_shipment(
+            db, branch_id, payload.voucher_no, stops=shipment.stops
+        )
         db.commit()
         db.refresh(shipment)
         return shipment
@@ -469,6 +551,8 @@ def update_shipment(
     operator_id: str | None = None,
 ) -> Shipment:
     shipment = _load(db, shipment_id, branch_id)
+    from app.wholesale.services.shared import assert_expected_version
+    assert_expected_version(shipment, getattr(payload, "version_id", None))
     previous_total_packages = shipment.total_packages
     from app.wholesale.services.receivings_service import counts_by_stop
 
@@ -486,9 +570,20 @@ def update_shipment(
         setattr(shipment, field, value)
 
     if stops_input is not None:
+        old_sent_by_stop = {stop.id: _packages_sent_to(stop) for stop in shipment.stops}
         settled = _settle_sent(normalise_flow(_stop_inputs(stops_input)), cargo_sent)
         _apply_stops(db, shipment, settled)
-        _sync_receiving_package_totals(db, shipment)
+        db.flush()
+        db.expire(shipment, ["stops"])
+        changed_sent_stop_ids = {
+            stop.id
+            for stop in shipment.stops
+            if stop.id in old_sent_by_stop and old_sent_by_stop[stop.id] != _packages_sent_to(stop)
+        }
+        _sync_receiving_package_totals(db, shipment, changed_sent_stop_ids)
+        _reconcile_voucher_for_shipment(
+            db, shipment.branch_id, shipment.voucher_no, stops=shipment.stops
+        )
     elif cargo_sent is not None:
         first_root = next((stop for stop in shipment.stops if stop.parent is None), None)
         if first_root is not None:
@@ -496,6 +591,7 @@ def update_shipment(
         _sync_cargo_sent(shipment)
         _check_sent_total(db, shipment)
 
+    shipment.updated_at = func.now()
     record_audit_log(
         db,
         branch_id=shipment.branch_id,
@@ -527,6 +623,7 @@ def delete_shipment(
         final_received(shipment, counts),
         has_receiving=shipment.id in with_receiving,
     )
+    shipment.updated_at = func.now()
     record_audit_log(
         db,
         branch_id=shipment.branch_id,
@@ -537,5 +634,8 @@ def delete_shipment(
         summary=f"Deleted shipment {shipment.shipment_no}",
         payload={"shipment_no": shipment.shipment_no},
     )
+    branch_id = shipment.branch_id
+    voucher_no = shipment.voucher_no
     db.delete(shipment)
+    _reconcile_voucher_for_shipment(db, branch_id, voucher_no)
     db.commit()

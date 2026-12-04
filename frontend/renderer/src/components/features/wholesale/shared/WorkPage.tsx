@@ -45,7 +45,10 @@ export function WorkPage({
 }: WorkPageProps): React.JSX.Element {
   return (
     <div
-      className={cn("min-h-full bg-bg-subtle", className)}
+      className={cn(
+        "-mx-3.5 sm:-mx-4.5 -my-3 sm:-my-3.5 flex min-h-full flex-1 flex-col bg-bg-base text-text-primary",
+        className,
+      )}
       onKeyDown={(event) => {
         const target = event.target;
         if (
@@ -61,14 +64,31 @@ export function WorkPage({
         }
       }}
     >
-      <header className="border-b border-border bg-bg-base/80">
-        <div className="mx-auto w-full max-w-7xl px-4 py-3 sm:px-6 lg:px-8">
-          <PageHeader title={title} subtitle={subtitle} badge={badge} onBack={onBack} actions={headerActions} className="mb-0" />
-        </div>
+      <header className="relative z-30 border-b border-border bg-bg-raised/70 px-3 py-2.5 sm:px-6 backdrop-blur-sm">
+        <PageHeader
+          title={title}
+          subtitle={subtitle}
+          badge={badge}
+          onBack={onBack}
+          actions={headerActions}
+          className="mb-0"
+        />
       </header>
-      <div className="mx-auto w-full max-w-7xl px-4 py-4 pb-24 sm:px-6 lg:px-8">
-        <div className={cn("grid grid-cols-1 items-start", summary ? "gap-6 lg:grid-cols-12 lg:gap-8" : "gap-4")}>
-          <main className={cn("min-w-0 space-y-4", summary ? "lg:col-span-8" : "col-span-1")}>{children}</main>
+      <div className="flex-1 px-3 py-4 pb-24 sm:px-6">
+        <div
+          className={cn(
+            "grid grid-cols-1 items-start",
+            summary ? "gap-6 lg:grid-cols-12 lg:gap-8" : "gap-4",
+          )}
+        >
+          <main
+            className={cn(
+              "min-w-0 space-y-4",
+              summary ? "lg:col-span-8" : "col-span-1",
+            )}
+          >
+            {children}
+          </main>
           {summary && (
             <aside className="lg:sticky lg:top-5 lg:col-span-4">
               <section className="rounded-xl border border-border bg-bg-base p-5 shadow-sm sm:p-6">
@@ -79,10 +99,15 @@ export function WorkPage({
         </div>
       </div>
       <footer className="fixed bottom-0 left-[var(--sidebar-width)] right-0 z-30 border-t border-border bg-bg-base/95 shadow-[0_-4px_8px_-2px_rgba(0,0,0,0.08)] backdrop-blur">
-        <div className="mx-auto flex min-h-16 w-full max-w-7xl flex-wrap items-center justify-between gap-2 px-4 py-2 sm:px-6 lg:px-8">
+        <div className="flex min-h-16 w-full flex-wrap items-center justify-between gap-2 px-3 py-2 sm:px-6">
           <div className="min-w-0 text-sm text-text-secondary">{result}</div>
           <div className="ml-auto flex items-center gap-2">
-            <Button type="button" variant="secondary" onClick={onCancel} disabled={cancelDisabled}>
+            <Button
+              type="button"
+              variant="secondary"
+              onClick={onCancel}
+              disabled={cancelDisabled}
+            >
               {cancelLabel}
             </Button>
             <Button

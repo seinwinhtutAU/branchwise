@@ -8,6 +8,7 @@ from fastapi import HTTPException, status
 from sqlalchemy.orm import Session
 
 from app.wholesale.models.entities import CustomerOrder, CustomerOrderLine, SupplierVoucherLine, SupplyLink
+from app.wholesale.services.master_data import canonical_stock_code, stock_code_identity_map
 
 
 def set_voucher_line_links(
@@ -20,6 +21,7 @@ def set_voucher_line_links(
     total = 0
     seen: set[str] = set()
     wanted: dict[str, int] = {}
+    voucher_canonical = canonical_stock_code(db, line.stock_code)
     for entry in links:
         if entry.order_line_id in seen:
             raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "An order line can only be linked once")
@@ -28,7 +30,7 @@ def set_voucher_line_links(
         order = db.get(CustomerOrder, order_line.order_id) if order_line else None
         if order_line is None or order is None or (branch_id is not None and order.branch_id != branch_id):
             raise HTTPException(status.HTTP_404_NOT_FOUND, "Order line not found")
-        if order_line.stock_code.strip().lower() != line.stock_code.strip().lower():
+        if canonical_stock_code(db, order_line.stock_code).casefold() != voucher_canonical.casefold():
             raise HTTPException(
                 status.HTTP_422_UNPROCESSABLE_CONTENT,
                 f"{order_line.stock_code} on the order is not the same product as {line.stock_code} on the voucher",
@@ -60,35 +62,86 @@ def set_voucher_line_links(
         )
 
 
-def voucher_links_snapshot(voucher) -> dict[str, list[tuple[str, int]]]:
+def _snapshot_key(stock_code: str, code_map: dict[str, str] | None) -> str:
+    clean = (stock_code or "").strip().upper()
+    if code_map is None:
+        return clean
+    return code_map.get(clean.casefold(), clean)
+
+
+def voucher_links_snapshot(voucher, db: Session | None = None) -> dict[str, list[tuple[str, int]]]:
     """Taken before an edit replaces every line, so the links can be put back."""
-    return {
-        line.stock_code: [(link.order_line_id, link.quantity_pairs) for link in line.order_links]
-        for line in voucher.lines
-    }
+    code_map = stock_code_identity_map(db) if db is not None else None
+    snapshot: dict[str, list[tuple[str, int]]] = {}
+    for line in voucher.lines:
+        key = _snapshot_key(line.stock_code, code_map)
+        snapshot.setdefault(key, []).extend(
+            (link.order_line_id, link.quantity_pairs) for link in line.order_links
+        )
+    return snapshot
 
 
-def restore_voucher_links(new_lines, snapshot: dict[str, list[tuple[str, int]]], branch_id: str | None) -> None:
+def restore_voucher_links(
+    new_lines,
+    snapshot: dict[str, list[tuple[str, int]]],
+    branch_id: str | None,
+    db: Session | None = None,
+) -> None:
+    code_map = stock_code_identity_map(db) if db is not None else None
+    remaining_snapshot: dict[str, dict[str, int]] = {}
+    for key, entries in snapshot.items():
+        per_order: dict[str, int] = {}
+        for order_line_id, quantity in entries:
+            per_order[order_line_id] = per_order.get(order_line_id, 0) + quantity
+        remaining_snapshot[key] = per_order
+
+    # Deduct links already retained on lines preserved in place so they are never duplicated.
     for line in new_lines:
+        if not line.order_links:
+            continue
+        key = _snapshot_key(line.stock_code, code_map)
+        per_order = remaining_snapshot.get(key, {})
+        for existing in list(line.order_links):
+            per_order[existing.order_line_id] = max(
+                0, per_order.get(existing.order_line_id, 0) - existing.quantity_pairs
+            )
+
+    for line in new_lines:
+        if line.order_links:
+            continue
+        key = _snapshot_key(line.stock_code, code_map)
         remaining = line.quantity_pairs
-        for order_line_id, quantity in snapshot.get(line.stock_code, []):
+        per_order = remaining_snapshot.get(key, {})
+        for order_line_id, quantity in list(per_order.items()):
             kept = min(quantity, remaining)
             if kept <= 0:
-                break
+                continue
             remaining -= kept
+            per_order[order_line_id] = quantity - kept
             line.order_links.append(SupplyLink(branch_id=branch_id, order_line_id=order_line_id, quantity_pairs=kept))
 
 
-def order_links_snapshot(order) -> dict[str, list[tuple[str, int]]]:
-    return {
-        line.stock_code: [(link.voucher_line_id, link.quantity_pairs) for link in line.voucher_links]
-        for line in order.lines
-    }
+def order_links_snapshot(order, db: Session | None = None) -> dict[str, list[tuple[str, int]]]:
+    code_map = stock_code_identity_map(db) if db is not None else None
+    snapshot: dict[str, list[tuple[str, int]]] = {}
+    for line in order.lines:
+        key = _snapshot_key(line.stock_code, code_map)
+        snapshot.setdefault(key, []).extend(
+            (link.voucher_line_id, link.quantity_pairs) for link in line.voucher_links
+        )
+    return snapshot
 
 
-def restore_order_links(new_lines, snapshot: dict[str, list[tuple[str, int]]], branch_id: str | None) -> None:
+def restore_order_links(
+    new_lines,
+    snapshot: dict[str, list[tuple[str, int]]],
+    branch_id: str | None,
+    db: Session | None = None,
+) -> None:
+    code_map = stock_code_identity_map(db) if db is not None else None
     for line in new_lines:
-        for voucher_line_id, quantity in snapshot.get(line.stock_code, []):
+        key = _snapshot_key(line.stock_code, code_map)
+        for voucher_line_id, quantity in snapshot.get(key, []):
             line.voucher_links.append(
                 SupplyLink(branch_id=branch_id, voucher_line_id=voucher_line_id, quantity_pairs=quantity)
             )

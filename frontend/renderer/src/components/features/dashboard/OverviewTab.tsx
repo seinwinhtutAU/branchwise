@@ -276,18 +276,25 @@ function MultiBranchComparisonView({
     () =>
       branchOptions.map((b) => ({
         branch: b,
-        url: dashboardUrl("overview", b.id, {
-          period,
-          dateFrom,
-          dateTo,
-          month,
-        }),
+        url: dashboardUrl(
+          "overview",
+          b.id,
+          {
+            period,
+            dateFrom,
+            dateTo,
+            month,
+          },
+          { includeMetrics: false },
+        ),
       })),
     [branchOptions, period, dateFrom, dateTo, month],
   );
   const urls = useMemo(() => branchUrls.map((b) => b.url), [branchUrls]);
   const { data, failedUrls, isRefreshing, refetchUrl } =
-    useUrlQueries<OverviewData>(urls, session, "all branches health");
+    useUrlQueries<OverviewData>(urls, session, "all branches health", {
+      maxConcurrent: 3,
+    });
   const failedUrlSet = useMemo(() => new Set(failedUrls), [failedUrls]);
   // Wholesale is a branch too: its score sits among the retail branches' and is ranked with
   // them, for the same period as theirs (it is the same request the wholesale Health tab makes).
@@ -635,7 +642,12 @@ function BranchDetailView({
     failed,
     reload,
   } = useUrlQuery<OverviewData>(
-    dashboardUrl("overview", branchId, { period, dateFrom, dateTo, month }),
+    dashboardUrl(
+      "overview",
+      branchId,
+      { period, dateFrom, dateTo, month },
+      { includeMetrics: false },
+    ),
     session,
     "Branch health detail",
   );

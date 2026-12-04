@@ -7,6 +7,7 @@ import {
 } from "@renderer/components/features/SimpleDataTable";
 
 interface DailyCostRow {
+  id?: string;
   Date: string;
   Branch: string;
   DailyUsage: string | null;
@@ -68,7 +69,7 @@ export default function DailyCostPage({
       filters={filters}
       branchFilter={branchFilter}
       branchOptions={branchOptions}
-      rowKey={(row) => `${row.Date}-${row.Branch}`}
+      rowKey={(row, i) => row.id ?? `${row.Date}-${row.Branch}-${i}`}
       emptyTitle="No daily cost records yet"
       emptyDescription="Upload a General Usage workbook in General File to populate this table."
       serverPaged

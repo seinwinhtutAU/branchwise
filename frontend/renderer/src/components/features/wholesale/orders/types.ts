@@ -9,10 +9,9 @@ import {
   type PaymentStatus,
 } from "@renderer/components/features/wholesale/shared/shared";
 import {
-  formatSets,
+  formatTotalSets,
   PAIRS_PER,
 } from "@renderer/components/features/wholesale/shared/units";
-import { type ProductGroup } from "@renderer/components/features/wholesale/shared/products";
 import {
   DEFAULT_CURRENCY,
   isForeignCurrency,
@@ -23,7 +22,7 @@ import { type CustomerOrder } from "@renderer/components/features/wholesale/orde
 /** An aggregate may combine products quoted in different units, so it is stored in pairs
  * and shown the way the business reads a quantity: sets, with any leftover pairs.
  * Individual lines use their own unit below. */
-export const sets = (qty: number): string => formatSets(qty);
+export const sets = (qty: number): string => formatTotalSets(qty);
 
 export const ORDERS_QUERY_KEY = ["wholesale", "orders"] as const;
 export const STOCK_QUERY_KEY = ["wholesale", "stock"] as const;
@@ -34,6 +33,7 @@ export type PayFilter = PaymentStatus | "all";
 
 export const STATUS_LABELS: Record<OrderStatus, string> = {
   waiting_for_stock: "Waiting for stock",
+  partly_ready: "Partly ready",
   ready_to_deliver: "Ready to deliver",
   partly_delivered: "Partly delivered",
   fulfilled: "Delivered",
@@ -44,7 +44,7 @@ export const STATUS_LABELS: Record<OrderStatus, string> = {
 // rather than a state, so each status is solid colour with the inverse text over it. Every
 // value is a token, so the lifecycle remains legible in the workspace theme.
 export const PAYMENT_LABELS: Record<PaymentStatus, string> = {
-  unpaid: "Not paid",
+  unpaid: "Unpaid",
   partial: "Partly paid",
   paid: "Paid",
 };
@@ -73,6 +73,10 @@ export const STATUS_STYLES: Record<OrderStatus, { bg: string; dot: string }> = {
   waiting_for_stock: {
     bg: "bg-bg-raised text-text-secondary border border-border-strong",
     dot: "bg-text-muted",
+  },
+  partly_ready: {
+    bg: "bg-warning-subtle text-warning border border-warning-pill",
+    dot: "bg-warning",
   },
   ready_to_deliver: {
     bg: "bg-brand-subtle text-brand border border-brand-pill",
@@ -105,8 +109,11 @@ export interface DraftLine {
   /** Keeps the row's identity between renders while the spreadsheet edits it. */
   row_id?: string;
   stock_code: string;
+  display_stock_code?: string;
   description: string;
-  product_group: ProductGroup;
+  product_group: string;
+  inventory_groups?: string[];
+  product_groups?: string[];
   supplier_name: string;
   color_breakdown: string;
   unit: "pair" | "set" | "dozen";
@@ -120,8 +127,11 @@ export interface DraftLine {
 const draftLineSchema = z
   .object({
     stock_code: z.string(),
+    display_stock_code: z.string().optional(),
     description: z.string(),
-    product_group: z.enum(["man", "lady", "child", "other"]),
+    product_group: z.string(),
+    inventory_groups: z.array(z.string()).optional(),
+    product_groups: z.array(z.string()).optional(),
     supplier_name: z.string(),
     color_breakdown: z.string(),
     unit: z.enum(["pair", "set", "dozen"]),
@@ -145,7 +155,6 @@ const draftLineSchema = z
     const hasProductDetails =
       line.stock_code.trim() !== "" ||
       line.description.trim() !== "" ||
-      line.supplier_name.trim() !== "" ||
       line.color_breakdown.trim() !== "" ||
       line.selling_price.trim() !== "";
 
@@ -172,14 +181,10 @@ const draftLineSchema = z
         message: "Enter colors and quantities.",
       });
     }
-    if (line.currency_code !== "MMK") {
-      if (line.original_selling_price.trim() === "") {
-        context.addIssue({
-          code: "custom",
-          path: ["original_selling_price"],
-          message: "Enter the original price.",
-        });
-      }
+    if (
+      line.currency_code !== "MMK" &&
+      line.original_selling_price.trim() !== ""
+    ) {
       if (line.exchange_rate.trim() === "" || Number(line.exchange_rate) <= 0) {
         context.addIssue({
           code: "custom",
@@ -223,8 +228,10 @@ export function draftPairs(line: DraftLine): number {
 
 export const EMPTY_LINE: DraftLine = {
   stock_code: "",
+  display_stock_code: "",
   description: "",
   product_group: "man",
+  inventory_groups: ["man"],
   supplier_name: "",
   color_breakdown: "",
   unit: "set",
@@ -240,12 +247,18 @@ export const STEPS = ["Customer", "Products", "Review"] as const;
 /** A drafted row as the order spreadsheet (OrderLinesTable) reads it. */
 export function draftToLine(line: DraftLine, index: number): CustomerOrderLine {
   const foreign = isForeignCurrency(line.currency_code);
+  const groups = line.inventory_groups?.length
+    ? line.inventory_groups
+    : (line.product_group ? [line.product_group] : []);
   return {
     order_line_id: line.row_id ?? `draft-${index}`,
     stock_code: line.stock_code,
+    display_stock_code: line.display_stock_code,
     description: line.description,
     supplier_name: line.supplier_name,
     product_group: line.product_group,
+    inventory_groups: groups,
+    product_groups: line.product_groups ?? groups,
     unit: line.unit,
     unit_conversions: line.unit_conversions,
     color_breakdown: line.color_breakdown,
@@ -265,11 +278,16 @@ export function draftToLine(line: DraftLine, index: number): CustomerOrderLine {
 
 /** The other way: what the spreadsheet edited, back into a drafted row. */
 export function lineToDraft(line: CustomerOrderLine): DraftLine {
+  const groups = line.inventory_groups?.length
+    ? line.inventory_groups
+    : (line.product_group ? [line.product_group] : []);
   return {
     row_id: line.order_line_id,
     stock_code: line.stock_code,
+    display_stock_code: line.display_stock_code,
     description: line.description,
     product_group: line.product_group,
+    inventory_groups: groups,
     supplier_name: line.supplier_name,
     color_breakdown: line.color_breakdown,
     unit: line.unit,

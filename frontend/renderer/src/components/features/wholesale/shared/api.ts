@@ -9,6 +9,11 @@ export * from "../monitoring/monitoringApi";
 export * from "../masterData/masterDataApi";
 export * from "../receiving/receivingsApi";
 export * from "../vouchers/supplierVouchersApi";
+export {
+  deleteCostImage,
+  deletePaymentImage,
+  uploadCostImage,
+  uploadPaymentImage,
+} from "../masterData/masterDataApi";
 export * from "../orders/customerOrdersApi";
 export * from "../inventory/inventoryApi";
-export * from "./issuesApi";

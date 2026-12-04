@@ -106,6 +106,11 @@ export default {
           from: { transform: "translateX(100%)" },
           to: { transform: "translateX(0)" },
         },
+        "indeterminate-bar": {
+          "0%": { transform: "translateX(-100%) scaleX(0.2)" },
+          "50%": { transform: "translateX(0%) scaleX(0.5)" },
+          "100%": { transform: "translateX(100%) scaleX(0.2)" },
+        },
       },
       animation: {
         "fade-in": "fade-in 200ms ease-out",
@@ -113,6 +118,8 @@ export default {
         "row-flash": "row-flash 1800ms ease-out",
         "row-leave": "row-leave 260ms ease-in forwards",
         "slide-in-right": "slide-in-right 220ms cubic-bezier(0.16, 1, 0.3, 1)",
+        "indeterminate-bar":
+          "indeterminate-bar 1.5s cubic-bezier(0.4, 0, 0.2, 1) infinite",
       },
     },
   },

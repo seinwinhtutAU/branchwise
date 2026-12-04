@@ -21,12 +21,30 @@ import { type ProductGroup } from "../shared/products";
 
 export type ReceivingStatus = "recorded" | "checking" | "checked" | "issue";
 
+export interface StandaloneReceivingTarget {
+  gate?: string;
+  date?: string;
+  packageNo?: number;
+}
+
 export const RECEIVING_STATUSES: ReceivingStatus[] = [
   "recorded",
   "checking",
   "checked",
   "issue",
 ];
+
+export interface ReceivingItemAllocation {
+  allocation_id: string;
+  voucher_id: string;
+  voucher_no: string;
+  voucher_line_id: string | null;
+  supplier_name: string;
+  customer_name?: string;
+  quantity_pairs: number;
+  color_breakdown?: string;
+  is_manual: boolean;
+}
 
 /** One product found inside a package. A package rarely holds just one: a box packed at
  *  the factory can carry several stock codes together. */
@@ -45,6 +63,7 @@ export interface ReceivingItem {
   quantity_pairs?: number;
   unit: Unit;
   unit_conversions?: UnitConversions;
+  allocations?: ReceivingItemAllocation[];
 }
 
 /** One physical box. A package nobody has opened yet has no contents recorded at all,
@@ -121,18 +140,21 @@ export interface ReceivingCost {
   /** The exchange rate this charge was saved at — a fixed snapshot, only present for a
    *  non-MMK currency_code. Never re-derived from "today's" rate after saving. */
   exchange_rate?: number | null;
+  image_url?: string | null;
+  image_urls?: string[];
   note: string;
 }
 
 export interface Receiving {
   receiving_id: string;
   receiving_no: string;
-  shipment_id?: string;
+  shipment_id?: string | null;
   /** The place on the shipment's route where these were counted. */
   stop_id?: string | null;
-  /** The shipment these packages came off. */
-  shipment_no: string;
-  voucher_no: string;
+  /** The shipment these packages came off (null for standalone receivings). */
+  shipment_no: string | null;
+  voucher_no: string | null;
+  supplier_id?: string | null;
   supplier_name: string;
   /** The gate they landed at, as its short address. */
   gate: string;

@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from typing import Literal
 
-from sqlalchemy import func
+from sqlalchemy import case, func
 from sqlalchemy.orm import Session
 
 from app.models.branch import Branch
@@ -27,7 +27,7 @@ from app.retail.models.zero_selling import ZeroSellingRecord
 from app.retail.services.operating_cost import profit_breakdown
 from app.retail.services.pricing import sale_line_pricer
 from app.retail.services.stock import latest_stock_query
-from app.retail.services.reporting import each_day, kpi_value
+from app.retail.services.reporting import each_day, kpi_value, parse_sale_hour
 
 PeriodKey = Literal["today", "yesterday", "7d", "30d", "monthly", "yearly"]
 # "7d"/"30d" are no longer offered by the Dashboard's own period picker (see
@@ -224,24 +224,74 @@ def _optional_kpi(value: float | None, previous_value: float | None) -> dict:
 _each_day = each_day
 
 
-def _daily_trend(db: Session, branch_id: str, start: date, end: date) -> list[dict]:
+def _branch_predicate(column, branch_scope: str | list[str]):
+    if isinstance(branch_scope, str):
+        return column == branch_scope
+    return column.in_(branch_scope)
+
+
+def _daily_sales_rollups(
+    db: Session, branch_scope: str | list[str], start: date, end: date
+) -> list[tuple[date, float, float, int]]:
+    """Aggregate (sale_date, net_revenue, qty, distinct_txn_count) in one SQL pass."""
+    if not branch_scope:
+        return []
     rows = (
-        db.query(Sale.sale_date, func.coalesce(func.sum(SaleLine.net_amount), 0))
+        db.query(
+            Sale.sale_date,
+            func.coalesce(func.sum(SaleLine.net_amount), 0),
+            func.coalesce(func.sum(SaleLine.qty), 0),
+            func.count(func.distinct(Sale.id)),
+        )
         .join(SaleLine, SaleLine.sale_id == Sale.id)
-        .filter(Sale.branch_id == branch_id, Sale.sale_date >= start, Sale.sale_date <= end)
+        .filter(
+            _branch_predicate(Sale.branch_id, branch_scope),
+            Sale.sale_date >= start,
+            Sale.sale_date <= end,
+        )
         .group_by(Sale.sale_date)
         .all()
     )
-    by_date = {sale_date: float(total) for sale_date, total in rows}
     return [
-        {"date": day.isoformat(), "net_revenue": by_date.get(day, 0.0)}
-        for day in _each_day(start, end)
+        (sale_date, float(net or 0), float(qty or 0), int(txns or 0))
+        for sale_date, net, qty, txns in rows
     ]
 
 
+def _summarize_rollups(
+    rollups: list[tuple[date, float, float, int]], start: date, end: date
+) -> tuple[float, int, float, list[dict], dict[int, dict[str, float]]]:
+    """Derive totals, zero-filled daily trend, and 12-month buckets from daily SQL rollups."""
+    by_date: dict[date, float] = {}
+    monthly = {
+        month: {"revenue": 0.0, "quantity": 0.0, "transactions": 0.0}
+        for month in range(1, 13)
+    }
+    net_revenue = 0.0
+    quantity = 0.0
+    transactions = 0
+    for sale_date, day_rev, day_qty, day_txns in rollups:
+        net_revenue += day_rev
+        quantity += day_qty
+        transactions += day_txns
+        by_date[sale_date] = day_rev
+        bucket = monthly[sale_date.month]
+        bucket["revenue"] += day_rev
+        bucket["quantity"] += day_qty
+        bucket["transactions"] += float(day_txns)
+
+    trend = [
+        {"date": day.isoformat(), "net_revenue": by_date.get(day, 0.0)}
+        for day in _each_day(start, end)
+    ]
+    return net_revenue, transactions, quantity, trend, monthly
+
+
 def _top_products(
-    db: Session, branch_id: str, start: date, end: date, limit: int = TOP_PRODUCTS_LIMIT
+    db: Session, branch_scope: str | list[str], start: date, end: date, limit: int = TOP_PRODUCTS_LIMIT
 ) -> list[dict]:
+    if not branch_scope:
+        return []
     rows = (
         db.query(
             Product.stock_code,
@@ -255,7 +305,11 @@ def _top_products(
         )
         .join(SaleLine, SaleLine.product_id == Product.id)
         .join(Sale, SaleLine.sale_id == Sale.id)
-        .filter(Sale.branch_id == branch_id, Sale.sale_date >= start, Sale.sale_date <= end)
+        .filter(
+            _branch_predicate(Sale.branch_id, branch_scope),
+            Sale.sale_date >= start,
+            Sale.sale_date <= end,
+        )
         .group_by(Product.id, Product.stock_code, Product.description)
         .order_by(func.sum(SaleLine.net_amount).desc())
         .limit(limit)
@@ -273,33 +327,12 @@ def _top_products(
     ]
 
 
-def _parse_hour(raw: str | None) -> int | None:
-    if not raw:
-        return None
-    raw = raw.strip()
-    if " " in raw and ":" in raw:
-        # e.g. "2026-09-04 18:30:00"
-        time_part = raw.split(" ")[-1]
-        if ":" in time_part:
-            raw = time_part
-    elif "T" in raw and ":" in raw:
-        time_part = raw.split("T")[-1]
-        if ":" in time_part:
-            raw = time_part
-    if "." in raw:
-        raw = raw.split(".")[0]
-    for fmt in ["%H:%M:%S", "%H:%M", "%I:%M:%S %p", "%I:%M %p", "%I:%M%p", "%H"]:
-        try:
-            return datetime.strptime(raw, fmt).hour
-        except ValueError:
-            continue
-    if ":" in raw:
-        parts = raw.split(":")
-        if parts[0].isdigit():
-            hr = int(parts[0])
-            if 0 <= hr <= 23:
-                return hr
-    return None
+_parse_hour = parse_sale_hour
+
+
+def _fallback_sale_time_expr():
+    """Return Sale.sale_time only for legacy/unbackfilled rows missing Sale.sale_hour."""
+    return case((Sale.sale_hour.is_(None), Sale.sale_time), else_=None)
 
 
 def _hour_band_label(hour: int) -> str | None:
@@ -311,13 +344,12 @@ def _hour_band_label(hour: int) -> str | None:
     return f"{hour:02d}-{hour + 1:02d}"
 
 
-def _bucket_heatmap(rows, value_key: str) -> list[dict]:
-    """Sum (sale_date, sale_time, value) rows into the weekday × hour-band grid both
-    heatmaps share; a row whose time can't be parsed or falls outside business hours
-    is left out entirely (see _hour_band_label)."""
-    totals: dict[tuple[int, str], float] = {}
-    for sale_date, sale_time, value in rows:
-        hour = _parse_hour(sale_time)
+def _bucket_heatmap_grouped(rows, value_key: str) -> list[dict]:
+    """Sum SQL-grouped (sale_date, sale_hour, fallback_sale_time, value) rows into
+    weekday x hour-band buckets."""
+    totals: dict[tuple[int, str], float | int] = {}
+    for sale_date, sale_hour, sale_time, value in rows:
+        hour = sale_hour if sale_hour is not None else _parse_hour(sale_time)
         band = _hour_band_label(hour) if hour is not None else None
         if band is None:
             continue
@@ -329,15 +361,33 @@ def _bucket_heatmap(rows, value_key: str) -> list[dict]:
     ]
 
 
-def _revenue_heatmap(db: Session, branch_id: str, start: date, end: date) -> list[dict]:
+def _revenue_heatmap(
+    db: Session, branch_scope: str | list[str], start: date, end: date
+) -> list[dict]:
+    if not branch_scope:
+        return []
+    fallback_time = _fallback_sale_time_expr()
     rows = (
-        db.query(Sale.sale_date, Sale.sale_time, SaleLine.net_amount)
+        db.query(
+            Sale.sale_date,
+            Sale.sale_hour,
+            fallback_time,
+            func.coalesce(func.sum(SaleLine.net_amount), 0),
+        )
         .join(SaleLine, SaleLine.sale_id == Sale.id)
-        .filter(Sale.branch_id == branch_id, Sale.sale_date >= start, Sale.sale_date <= end)
+        .filter(
+            _branch_predicate(Sale.branch_id, branch_scope),
+            Sale.sale_date >= start,
+            Sale.sale_date <= end,
+        )
+        .group_by(Sale.sale_date, Sale.sale_hour, fallback_time)
         .all()
     )
-    return _bucket_heatmap(
-        ((sale_date, sale_time, float(net_amount or 0)) for sale_date, sale_time, net_amount in rows),
+    return _bucket_heatmap_grouped(
+        (
+            (sale_date, sale_hour, sale_time, float(net_amount or 0))
+            for sale_date, sale_hour, sale_time, net_amount in rows
+        ),
         "net_revenue",
     )
 
@@ -345,46 +395,19 @@ def _revenue_heatmap(db: Session, branch_id: str, start: date, end: date) -> lis
 def _monthly_sales_totals(
     db: Session, branch_id: str, start: date, end: date
 ) -> dict[int, dict[str, float]]:
-    """Return the three sales measures grouped by calendar month in a window.
-
-    The query groups by day first, keeping the response small even for a busy branch,
-    while counting distinct slips rather than sale lines for transactions.
-    """
-    rows = (
-        db.query(
-            Sale.sale_date,
-            func.coalesce(func.sum(SaleLine.net_amount), 0),
-            func.coalesce(func.sum(SaleLine.qty), 0),
-            func.count(func.distinct(Sale.id)),
-        )
-        .join(SaleLine, SaleLine.sale_id == Sale.id)
-        .filter(Sale.branch_id == branch_id, Sale.sale_date >= start, Sale.sale_date <= end)
-        .group_by(Sale.sale_date)
-        .all()
-    )
-    totals = {
-        month: {"revenue": 0.0, "quantity": 0.0, "transactions": 0.0}
-        for month in range(1, 13)
-    }
-    for sale_date, revenue, quantity, transactions in rows:
-        month = totals[sale_date.month]
-        month["revenue"] += float(revenue or 0)
-        month["quantity"] += float(quantity or 0)
-        month["transactions"] += float(transactions or 0)
-    return totals
+    """Return the three sales measures grouped by calendar month in a window."""
+    rollups = _daily_sales_rollups(db, branch_id, start, end)
+    _, _, _, _, monthly = _summarize_rollups(rollups, start, end)
+    return monthly
 
 
-def _sales_performance(
-    db: Session, branch_id: str, period_range: PeriodRange
+def _sales_performance_from_monthly(
+    current: dict[int, dict[str, float]],
+    previous: dict[int, dict[str, float]],
+    period_range: PeriodRange,
 ) -> dict:
-    """Build the same-period year-over-year data used by Revenue's Sales Performance view."""
     current_year = period_range.end.year
     previous_year = period_range.previous_end.year
-    current = _monthly_sales_totals(db, branch_id, period_range.start, period_range.end)
-    previous = _monthly_sales_totals(
-        db, branch_id, period_range.previous_start, period_range.previous_end
-    )
-
     current_totals = {
         key: sum(month[key] for month in current.values())
         for key in ("revenue", "quantity", "transactions")
@@ -403,17 +426,12 @@ def _sales_performance(
         if previous_totals["quantity"]
         else 0.0
     )
-
     kpis = {
         key: _kpi(current_totals[key], previous_totals[key])
         for key in ("revenue", "quantity", "transactions", "revenue_per_pair")
     }
     monthly = [
-        {
-            "month": month,
-            "current": current[month],
-            "previous": previous[month],
-        }
+        {"month": month, "current": current[month], "previous": previous[month]}
         for month in range(1, 13)
     ]
     return {
@@ -422,6 +440,17 @@ def _sales_performance(
         "kpis": kpis,
         "monthly": monthly,
     }
+
+
+def _sales_performance(
+    db: Session, branch_id: str, period_range: PeriodRange
+) -> dict:
+    """Build the same-period year-over-year data used by Revenue's Sales Performance view."""
+    current = _monthly_sales_totals(db, branch_id, period_range.start, period_range.end)
+    previous = _monthly_sales_totals(
+        db, branch_id, period_range.previous_start, period_range.previous_end
+    )
+    return _sales_performance_from_monthly(current, previous, period_range)
 
 
 def build_revenue_dashboard(
@@ -436,18 +465,18 @@ def build_revenue_dashboard(
     period_range = resolve_period(
         period, date_from=date_from, date_to=date_to, month=month, comparison="year_ago"
     )
-    net_revenue, transaction_count = _revenue_totals(
-        db, branch_id, period_range.start, period_range.end
-    )
-    prev_net_revenue, prev_transaction_count = _revenue_totals(
+    current_rollups = _daily_sales_rollups(db, branch_id, period_range.start, period_range.end)
+    prev_rollups = _daily_sales_rollups(
         db, branch_id, period_range.previous_start, period_range.previous_end
+    )
+    net_revenue, transaction_count, quantity_sold, trend, current_monthly = _summarize_rollups(
+        current_rollups, period_range.start, period_range.end
+    )
+    prev_net_revenue, prev_transaction_count, prev_quantity_sold, _, prev_monthly = (
+        _summarize_rollups(prev_rollups, period_range.previous_start, period_range.previous_end)
     )
     avg_basket = net_revenue / transaction_count if transaction_count else 0.0
     prev_avg_basket = prev_net_revenue / prev_transaction_count if prev_transaction_count else 0.0
-    quantity_sold = _quantity_sold(db, branch_id, period_range.start, period_range.end)
-    prev_quantity_sold = _quantity_sold(
-        db, branch_id, period_range.previous_start, period_range.previous_end
-    )
 
     return {
         "branch_id": branch_id,
@@ -459,10 +488,12 @@ def build_revenue_dashboard(
         "transaction_count": _kpi(float(transaction_count), float(prev_transaction_count)),
         "avg_basket": _kpi(avg_basket, prev_avg_basket),
         "quantity_sold": _kpi(quantity_sold, prev_quantity_sold),
-        "trend": _daily_trend(db, branch_id, period_range.start, period_range.end),
+        "trend": trend,
         "top_products": _top_products(db, branch_id, period_range.start, period_range.end),
         "heatmap": _revenue_heatmap(db, branch_id, period_range.start, period_range.end),
-        "sales_performance": _sales_performance(db, branch_id, period_range),
+        "sales_performance": _sales_performance_from_monthly(
+            current_monthly, prev_monthly, period_range
+        ),
     }
 
 
@@ -473,87 +504,22 @@ def build_all_revenue_dashboard(
     date_to: date | None = None,
     month: str | None = None,
 ) -> dict:
-    """Aggregate the Revenue tab across all retail branches.
-
-    This deliberately returns the same shape as the branch Revenue endpoint so the
-    existing charts and drill-down UI keep one visual language for both scopes.
-    """
+    """Aggregate the Revenue tab across all retail branches in batched SQL queries."""
     branches = list_retail_branches(db).all()
+    branch_ids = [branch.id for branch in branches]
     period_range = resolve_period(
         period, date_from=date_from, date_to=date_to, month=month, comparison="year_ago"
     )
-    branch_data = [
-        build_revenue_dashboard(
-            db,
-            branch.id,
-            branch.name,
-            period,
-            date_from=date_from,
-            date_to=date_to,
-            month=month,
-        )
-        for branch in branches
-    ]
-
-    def summed_kpi(key: str) -> dict:
-        current = sum(item[key]["value"] for item in branch_data)
-        previous = sum(item[key]["previous_value"] for item in branch_data)
-        return _kpi(current, previous)
-
-    net_revenue = sum(item["net_revenue"]["value"] for item in branch_data)
-    previous_net_revenue = sum(item["net_revenue"]["previous_value"] for item in branch_data)
-    transactions = sum(item["transaction_count"]["value"] for item in branch_data)
-    previous_transactions = sum(
-        item["transaction_count"]["previous_value"] for item in branch_data
+    current_rollups = _daily_sales_rollups(db, branch_ids, period_range.start, period_range.end)
+    prev_rollups = _daily_sales_rollups(
+        db, branch_ids, period_range.previous_start, period_range.previous_end
     )
-    quantity = sum(item["quantity_sold"]["value"] for item in branch_data)
-    previous_quantity = sum(item["quantity_sold"]["previous_value"] for item in branch_data)
-
-    trend_by_date: dict[str, float] = {}
-    heatmap_by_key: dict[tuple[int, str], float] = {}
-    products_by_key: dict[tuple[str, str], dict[str, float | str]] = {}
-    for item in branch_data:
-        for point in item["trend"]:
-            trend_by_date[point["date"]] = trend_by_date.get(point["date"], 0.0) + point[
-                "net_revenue"
-            ]
-        for cell in item["heatmap"]:
-            key = (cell["weekday"], cell["hour_band"])
-            heatmap_by_key[key] = heatmap_by_key.get(key, 0.0) + cell["net_revenue"]
-        for product in item["top_products"]:
-            key = (product["stock_code"], product["description"])
-            existing = products_by_key.setdefault(
-                key,
-                {"stock_code": product["stock_code"], "description": product["description"], "qty": 0.0, "net_revenue": 0.0},
-            )
-            existing["qty"] = float(existing["qty"]) + product["qty"]
-            existing["net_revenue"] = float(existing["net_revenue"]) + product["net_revenue"]
-
-    top_products = []
-    for product in products_by_key.values():
-        product_qty = float(product["qty"])
-        product_revenue = float(product["net_revenue"])
-        top_products.append(
-            {
-                "stock_code": product["stock_code"],
-                "description": product["description"],
-                "qty": product_qty,
-                "net_revenue": product_revenue,
-                "avg_selling_price": product_revenue / product_qty if product_qty else None,
-            }
-        )
-    top_products.sort(key=lambda product: product["net_revenue"], reverse=True)
-
-    monthly = []
-    for month_number in range(1, 13):
-        current = {"revenue": 0.0, "quantity": 0.0, "transactions": 0.0}
-        previous = {"revenue": 0.0, "quantity": 0.0, "transactions": 0.0}
-        for item in branch_data:
-            month_data = item["sales_performance"]["monthly"][month_number - 1]
-            for key in current:
-                current[key] += month_data["current"][key]
-                previous[key] += month_data["previous"][key]
-        monthly.append({"month": month_number, "current": current, "previous": previous})
+    net_revenue, transactions, quantity, trend, current_monthly = _summarize_rollups(
+        current_rollups, period_range.start, period_range.end
+    )
+    previous_net_revenue, previous_transactions, previous_quantity, _, prev_monthly = (
+        _summarize_rollups(prev_rollups, period_range.previous_start, period_range.previous_end)
+    )
 
     return {
         "branch_id": "",
@@ -561,97 +527,149 @@ def build_all_revenue_dashboard(
         "period": _period_label(period, date_from, date_to),
         "date_from": period_range.start.isoformat(),
         "date_to": period_range.end.isoformat(),
-        "net_revenue": summed_kpi("net_revenue"),
-        "transaction_count": summed_kpi("transaction_count"),
+        "net_revenue": _kpi(net_revenue, previous_net_revenue),
+        "transaction_count": _kpi(float(transactions), float(previous_transactions)),
         "avg_basket": _kpi(
             net_revenue / transactions if transactions else 0.0,
             previous_net_revenue / previous_transactions if previous_transactions else 0.0,
         ),
-        "quantity_sold": summed_kpi("quantity_sold"),
-        "trend": [
-            {
-                "date": day.isoformat(),
-                "net_revenue": trend_by_date.get(day.isoformat(), 0.0),
-            }
-            for day in _each_day(period_range.start, period_range.end)
-        ],
-        "top_products": top_products[:TOP_PRODUCTS_LIMIT],
-        "heatmap": [
-            {"weekday": weekday, "hour_band": hour_band, "net_revenue": revenue}
-            for (weekday, hour_band), revenue in sorted(heatmap_by_key.items())
-        ],
-        "sales_performance": {
-            "current_year": period_range.end.year,
-            "previous_year": period_range.previous_end.year,
-            "kpis": {
-                "revenue": _kpi(net_revenue, previous_net_revenue),
-                "quantity": _kpi(quantity, previous_quantity),
-                "transactions": _kpi(transactions, previous_transactions),
-                "revenue_per_pair": _kpi(
-                    net_revenue / quantity if quantity else 0.0,
-                    previous_net_revenue / previous_quantity if previous_quantity else 0.0,
-                ),
-            },
-            "monthly": monthly,
-        },
+        "quantity_sold": _kpi(quantity, previous_quantity),
+        "trend": trend,
+        "top_products": _top_products(db, branch_ids, period_range.start, period_range.end),
+        "heatmap": _revenue_heatmap(db, branch_ids, period_range.start, period_range.end),
+        "sales_performance": _sales_performance_from_monthly(
+            current_monthly, prev_monthly, period_range
+        ),
     }
 
 
 # --- Cost -------------------------------------------------------------------------
 
 
+def _cost_totals_only(
+    db: Session,
+    branch_scope: str | list[str],
+    start: date,
+    end: date,
+) -> tuple[float, float, float]:
+    """Compute (net_revenue, cogs, priced_net_revenue) via SQL (product_id, sale_date)
+    pre-aggregation without loading full ORM entities or building per-product/daily
+    breakdowns. Produces identical totals to `_cost_totals_and_products` because
+    point_in_time_buying_price depends solely on `(product_id, sale_date)`."""
+    if not branch_scope:
+        return 0.0, 0.0, 0.0
+    agg_rows = (
+        db.query(
+            SaleLine.product_id,
+            Sale.sale_date,
+            func.coalesce(func.sum(SaleLine.qty), 0),
+            func.coalesce(func.sum(SaleLine.net_amount), 0),
+        )
+        .join(Sale, SaleLine.sale_id == Sale.id)
+        .filter(
+            _branch_predicate(Sale.branch_id, branch_scope),
+            Sale.sale_date >= start,
+            Sale.sale_date <= end,
+        )
+        .group_by(SaleLine.product_id, Sale.sale_date)
+        .all()
+    )
+    if not agg_rows:
+        return 0.0, 0.0, 0.0
+
+    price_for = sale_line_pricer(
+        db, {product_id for product_id, _, _, _ in agg_rows}, date_from=start, date_to=end
+    )
+    net_revenue_total = 0.0
+    cogs_total = 0.0
+    priced_net_revenue_total = 0.0
+    for product_id, sale_date, sum_qty, sum_net in agg_rows:
+        net_amount = float(sum_net or 0)
+        qty = float(sum_qty or 0)
+        net_revenue_total += net_amount
+        buying_price, _source = price_for(product_id, sale_date)
+        if buying_price is not None:
+            cogs_total += float(buying_price) * qty
+            priced_net_revenue_total += net_amount
+    return net_revenue_total, cogs_total, priced_net_revenue_total
+
+
+def _cost_transaction_count(
+    db: Session, branch_scope: str | list[str], start: date, end: date
+) -> int:
+    if not branch_scope:
+        return 0
+    return int(
+        db.query(func.count(func.distinct(Sale.id)))
+        .join(SaleLine, SaleLine.sale_id == Sale.id)
+        .filter(
+            _branch_predicate(Sale.branch_id, branch_scope),
+            Sale.sale_date >= start,
+            Sale.sale_date <= end,
+        )
+        .scalar()
+        or 0
+    )
+
+
 def _cost_totals_and_products(
     db: Session,
-    branch_id: str,
+    branch_scope: str | list[str],
     start: date,
     end: date,
     limit: int | None = TOP_PRODUCTS_LIMIT,
 ) -> tuple[float, float, float, int, list[dict], list[dict]]:
-    """One pass over the period's sale lines that produces both the branch-wide
-    COGS/revenue totals and the per-product cost breakdown, reusing the exact same
-    point-in-time cost lookup (app/retail/services/pricing.py) the Sale tab and Warning page
-    already use — rather than a second, differently-computed cost figure.
-
-    Returns (net_revenue, cogs, priced_net_revenue, transaction_count, products, trend).
-    `priced_net_revenue` is the slice of net_revenue whose line actually had a cost
-    estimate — the denominator for "how much of this margin figure is real," which the
-    branch health score needs before it will score Profit at all (see
-    app/retail/services/branch_health.py). COGS alone can't answer that: a small COGS means
-    either genuinely cheap goods or mostly-unpriced lines, and those are opposite facts.
-    """
-    rows = (
-        db.query(SaleLine, Sale, Product)
+    """One pass over SQL (product_id, sale_date) aggregates that produces both the
+    COGS/revenue totals and the per-product cost breakdown across one or more branches,
+    reusing point_in_time_buying_price without loading SaleLine ORM rows."""
+    if not branch_scope:
+        return 0.0, 0.0, 0.0, 0, [], []
+    agg_rows = (
+        db.query(
+            SaleLine.product_id,
+            Sale.sale_date,
+            Product.stock_code,
+            Product.description,
+            func.coalesce(func.sum(SaleLine.qty), 0),
+            func.coalesce(func.sum(SaleLine.net_amount), 0),
+        )
         .join(Sale, SaleLine.sale_id == Sale.id)
         .join(Product, SaleLine.product_id == Product.id)
-        .filter(Sale.branch_id == branch_id, Sale.sale_date >= start, Sale.sale_date <= end)
+        .filter(
+            _branch_predicate(Sale.branch_id, branch_scope),
+            Sale.sale_date >= start,
+            Sale.sale_date <= end,
+        )
+        .group_by(SaleLine.product_id, Sale.sale_date, Product.stock_code, Product.description)
         .all()
     )
-    price_for = sale_line_pricer(db, {product.id for _, _, product in rows})
+    transaction_count = _cost_transaction_count(db, branch_scope, start, end)
+    price_for = sale_line_pricer(
+        db, {product_id for product_id, _, _, _, _, _ in agg_rows}, date_from=start, date_to=end
+    )
 
     net_revenue_total = 0.0
     cogs_total = 0.0
     priced_net_revenue_total = 0.0
-    transaction_ids: set[str] = set()
     per_product: dict[str, dict] = {}
     per_day: dict[date, dict] = {}
 
-    for sale_line, sale, product in rows:
-        net_amount = float(sale_line.net_amount or 0)
-        qty = float(sale_line.qty or 0)
+    for product_id, sale_date, stock_code, description, sum_qty, sum_net in agg_rows:
+        net_amount = float(sum_net or 0)
+        qty = float(sum_qty or 0)
         net_revenue_total += net_amount
-        transaction_ids.add(sale.id)
 
-        buying_price, _source = price_for(product.id, sale.sale_date)
+        buying_price, _source = price_for(product_id, sale_date)
         cost = float(buying_price) * qty if buying_price is not None else None
         if cost is not None:
             cogs_total += cost
             priced_net_revenue_total += net_amount
 
         bucket = per_product.setdefault(
-            product.id,
+            product_id,
             {
-                "stock_code": product.stock_code,
-                "description": product.description,
+                "stock_code": stock_code,
+                "description": description,
                 "qty": 0.0,
                 "net_revenue": 0.0,
                 "estimated_cost": 0.0,
@@ -665,7 +683,7 @@ def _cost_totals_and_products(
             bucket["priced_qty"] += qty
 
         day_bucket = per_day.setdefault(
-            sale.sale_date, {"net_revenue": 0.0, "estimated_cost": 0.0, "priced_qty": 0.0}
+            sale_date, {"net_revenue": 0.0, "estimated_cost": 0.0, "priced_qty": 0.0}
         )
         day_bucket["net_revenue"] += net_amount
         if cost is not None:
@@ -732,29 +750,36 @@ def _cost_totals_and_products(
         net_revenue_total,
         cogs_total,
         priced_net_revenue_total,
-        len(transaction_ids),
+        transaction_count,
         products if limit is None else products[:limit],
         trend,
     )
 
 
-def build_cost_dashboard(
+def _build_cost_payload(
     db: Session,
+    *,
+    branch_scope: str | list[str],
     branch_id: str,
     branch_name: str,
+    names_by_id: dict[str, str],
     period: PeriodKey,
-    date_from: date | None = None,
-    date_to: date | None = None,
-    month: str | None = None,
+    date_from: date | None,
+    date_to: date | None,
+    month: str | None,
 ) -> dict:
     period_range = resolve_period(
         period, date_from=date_from, date_to=date_to, month=month, comparison="year_ago"
     )
+    scope_list = [branch_scope] if isinstance(branch_scope, str) else branch_scope
     net_revenue, cogs, _priced, transaction_count, products, trend = _cost_totals_and_products(
-        db, branch_id, period_range.start, period_range.end
+        db, branch_scope, period_range.start, period_range.end, limit=TOP_PRODUCTS_LIMIT
     )
-    prev_net_revenue, prev_cogs, _prev_priced, prev_transaction_count, _, _ = _cost_totals_and_products(
-        db, branch_id, period_range.previous_start, period_range.previous_end
+    prev_net_revenue, prev_cogs, _prev_priced = _cost_totals_only(
+        db, branch_scope, period_range.previous_start, period_range.previous_end
+    )
+    prev_transaction_count = _cost_transaction_count(
+        db, branch_scope, period_range.previous_start, period_range.previous_end
     )
 
     gross_margin_pct = ((net_revenue - cogs) / net_revenue * 100) if net_revenue else 0.0
@@ -776,7 +801,7 @@ def build_cost_dashboard(
         "estimated_gross_margin_pct": _kpi(gross_margin_pct, prev_gross_margin_pct),
         "estimated_margin_per_basket": _kpi(margin_per_basket, prev_margin_per_basket),
         "profit_breakdown": profit_breakdown(
-            db, [branch_id], {branch_id: branch_name}, period_range.start, period_range.end,
+            db, scope_list, names_by_id, period_range.start, period_range.end,
             net_revenue, cogs, transaction_count,
             period_range.previous_start, period_range.previous_end,
             prev_net_revenue, prev_cogs, prev_transaction_count,
@@ -786,6 +811,28 @@ def build_cost_dashboard(
     }
 
 
+def build_cost_dashboard(
+    db: Session,
+    branch_id: str,
+    branch_name: str,
+    period: PeriodKey,
+    date_from: date | None = None,
+    date_to: date | None = None,
+    month: str | None = None,
+) -> dict:
+    return _build_cost_payload(
+        db,
+        branch_scope=branch_id,
+        branch_id=branch_id,
+        branch_name=branch_name,
+        names_by_id={branch_id: branch_name},
+        period=period,
+        date_from=date_from,
+        date_to=date_to,
+        month=month,
+    )
+
+
 def build_all_cost_dashboard(
     db: Session,
     period: PeriodKey,
@@ -793,122 +840,19 @@ def build_all_cost_dashboard(
     date_to: date | None = None,
     month: str | None = None,
 ) -> dict:
-    """Aggregate the Cost tab across every retail branch."""
-    period_range = resolve_period(
-        period, date_from=date_from, date_to=date_to, month=month, comparison="year_ago"
-    )
+    """Aggregate the Cost tab across every retail branch in batched SQL queries."""
     branches = list_retail_branches(db).all()
-    branch_ids = [branch.id for branch in branches]
-    net_revenue = cogs = previous_net_revenue = previous_cogs = 0.0
-    transaction_count = previous_transaction_count = 0
-    trend_by_date: dict[str, dict[str, float]] = {}
-    products_by_key: dict[tuple[str, str], dict[str, float | str]] = {}
-
-    for branch in branches:
-        current = _cost_totals_and_products(
-            db, branch.id, period_range.start, period_range.end, limit=None
-        )
-        previous = _cost_totals_and_products(
-            db, branch.id, period_range.previous_start, period_range.previous_end, limit=None
-        )
-        net_revenue += current[0]
-        cogs += current[1]
-        transaction_count += current[3]
-        previous_net_revenue += previous[0]
-        previous_cogs += previous[1]
-        previous_transaction_count += previous[3]
-
-        for point in current[5]:
-            bucket = trend_by_date.setdefault(
-                point["date"], {"net_revenue": 0.0, "estimated_cost": 0.0, "priced_days": 0.0}
-            )
-            bucket["net_revenue"] += float(point["net_revenue"])
-            if point["estimated_cost"] is not None:
-                bucket["estimated_cost"] += float(point["estimated_cost"])
-                bucket["priced_days"] += 1
-
-        for product in current[4]:
-            key = (product["stock_code"], product["description"])
-            bucket = products_by_key.setdefault(
-                key,
-                {
-                    "stock_code": product["stock_code"],
-                    "description": product["description"],
-                    "qty": 0.0,
-                    "net_revenue": 0.0,
-                    "estimated_cost": 0.0,
-                    "estimated_margin": 0.0,
-                },
-            )
-            bucket["qty"] = float(bucket["qty"]) + float(product["qty"])
-            bucket["net_revenue"] = float(bucket["net_revenue"]) + float(product["net_revenue"])
-            if product["estimated_cost"] is not None:
-                bucket["estimated_cost"] = float(bucket["estimated_cost"]) + float(product["estimated_cost"])
-                bucket["estimated_margin"] = float(bucket["estimated_margin"]) + float(product["estimated_margin"])
-
-    gross_margin_pct = (net_revenue - cogs) / net_revenue * 100 if net_revenue else 0.0
-    previous_gross_margin_pct = (
-        (previous_net_revenue - previous_cogs) / previous_net_revenue * 100
-        if previous_net_revenue
-        else 0.0
+    return _build_cost_payload(
+        db,
+        branch_scope=[branch.id for branch in branches],
+        branch_id="",
+        branch_name="All Branches",
+        names_by_id={branch.id: branch.name for branch in branches},
+        period=period,
+        date_from=date_from,
+        date_to=date_to,
+        month=month,
     )
-    margin_per_basket = (net_revenue - cogs) / transaction_count if transaction_count else 0.0
-    previous_margin_per_basket = (
-        (previous_net_revenue - previous_cogs) / previous_transaction_count
-        if previous_transaction_count
-        else 0.0
-    )
-
-    products = [
-        {
-            "stock_code": product["stock_code"],
-            "description": product["description"],
-            "qty": float(product["qty"]),
-            "net_revenue": float(product["net_revenue"]),
-            "estimated_cost": float(product["estimated_cost"]),
-            "estimated_margin": float(product["estimated_margin"]),
-            "margin_pct": (
-                float(product["estimated_margin"]) / float(product["net_revenue"]) * 100
-                if product["net_revenue"]
-                else 0.0
-            ),
-        }
-        for product in products_by_key.values()
-    ]
-    products.sort(key=lambda product: product["estimated_margin"], reverse=True)
-
-    trend = []
-    for day in _each_day(period_range.start, period_range.end):
-        bucket = trend_by_date.get(day.isoformat(), {"net_revenue": 0.0, "estimated_cost": 0.0, "priced_days": 0.0})
-        net = bucket["net_revenue"]
-        cost = bucket["estimated_cost"] if bucket["priced_days"] else None
-        trend.append(
-            {
-                "date": day.isoformat(),
-                "net_revenue": net,
-                "estimated_cost": cost,
-                "margin_pct": (net - cost) / net * 100 if net and cost is not None else None,
-            }
-        )
-
-    return {
-        "branch_id": "",
-        "branch_name": "All Branches",
-        "period": _period_label(period, date_from, date_to),
-        "date_from": period_range.start.isoformat(),
-        "date_to": period_range.end.isoformat(),
-        "estimated_cogs": _kpi(cogs, previous_cogs),
-        "estimated_gross_margin_pct": _kpi(gross_margin_pct, previous_gross_margin_pct),
-        "estimated_margin_per_basket": _kpi(margin_per_basket, previous_margin_per_basket),
-        "profit_breakdown": profit_breakdown(
-            db, branch_ids, {branch.id: branch.name for branch in branches},
-            period_range.start, period_range.end, net_revenue, cogs, transaction_count,
-            period_range.previous_start, period_range.previous_end,
-            previous_net_revenue, previous_cogs, previous_transaction_count,
-        ),
-        "trend": trend,
-        "products": products[:TOP_PRODUCTS_LIMIT],
-    }
 
 
 # --- Inventory ----------------------------------------------------------------------
@@ -931,10 +875,9 @@ def _sales_velocity(
     product_ids: set[str] | None = None,
     window_days: int = STOCK_VELOCITY_WINDOW_DAYS,
 ) -> dict[tuple[str, str | None], float]:
-    """Average daily qty sold per (product, branch) pair over a fixed trailing window —
-    the basis for each product's "days of stock left" estimate below. Keyed by branch
-    too (not just product) so the same stock code in two different branches gets its own
-    velocity rather than one blended figure — this matters once branch_id can be None."""
+    """Average daily qty sold per (product, branch) pair over a fixed trailing window.
+    Bounded in SQL by `Sale.sale_date >= since` (avoiding huge `product_id IN (...)`
+    clauses that can trick query planners into scanning `sale_lines` via product_id)."""
     if product_ids is not None and not product_ids:
         return {}
     since = date.today() - timedelta(days=window_days - 1)
@@ -945,32 +888,74 @@ def _sales_velocity(
     )
     if branch_id is not None:
         query = query.filter(Sale.branch_id == branch_id)
-    if product_ids is not None:
-        query = query.filter(SaleLine.product_id.in_(product_ids))
     rows = query.group_by(SaleLine.product_id, Sale.branch_id).all()
     return {
         (product_id, sale_branch_id): float(total) / window_days
         for product_id, sale_branch_id, total in rows
+        if product_ids is None or product_id in product_ids
     }
+
+
+def _sales_velocities_recent_and_dead_stock(
+    db: Session,
+    branch_id: str | None,
+    product_ids: set[str] | None = None,
+) -> tuple[dict[tuple[str, str | None], float], dict[tuple[str, str | None], float]]:
+    """Fetch both 30-day velocity and 90-day dead-stock velocity in one SQL pass."""
+    if product_ids is not None and not product_ids:
+        return {}, {}
+    today = date.today()
+    since_recent = today - timedelta(days=STOCK_VELOCITY_WINDOW_DAYS - 1)
+    since_dead = today - timedelta(days=DEAD_STOCK_WINDOW_DAYS - 1)
+    query = (
+        db.query(
+            SaleLine.product_id,
+            Sale.branch_id,
+            func.coalesce(
+                func.sum(case((Sale.sale_date >= since_recent, SaleLine.qty), else_=0)), 0
+            ),
+            func.coalesce(func.sum(SaleLine.qty), 0),
+        )
+        .join(Sale, SaleLine.sale_id == Sale.id)
+        .filter(Sale.sale_date >= since_dead)
+    )
+    if branch_id is not None:
+        query = query.filter(Sale.branch_id == branch_id)
+    rows = query.group_by(SaleLine.product_id, Sale.branch_id).all()
+    recent_vel: dict[tuple[str, str | None], float] = {}
+    dead_vel: dict[tuple[str, str | None], float] = {}
+    for product_id, sale_branch_id, recent_total, dead_total in rows:
+        if product_ids is not None and product_id not in product_ids:
+            continue
+        key = (product_id, sale_branch_id)
+        r_val = float(recent_total or 0) / STOCK_VELOCITY_WINDOW_DAYS
+        if r_val:
+            recent_vel[key] = r_val
+        dead_vel[key] = float(dead_total or 0) / DEAD_STOCK_WINDOW_DAYS
+    return recent_vel, dead_vel
 
 
 def _last_sale_dates(
     db: Session, branch_id: str | None, product_ids: set[str]
 ) -> dict[tuple[str, str | None], date]:
-    """Most recent sale_date per (product, branch), with no trailing-window filter —
-    unlike _sales_velocity, dead stock needs to say exactly how long it's been since a
-    sale, not just "not within the last 90 days"."""
+    """Most recent sale_date per (product, branch). Only uses SQL `product_id IN (...)`
+    for small sets (<= 50) so large dead-stock lists scan `sales` sequentially once."""
     if not product_ids:
         return {}
     query = (
         db.query(SaleLine.product_id, Sale.branch_id, func.max(Sale.sale_date))
         .join(Sale, SaleLine.sale_id == Sale.id)
-        .filter(SaleLine.product_id.in_(product_ids))
     )
     if branch_id is not None:
         query = query.filter(Sale.branch_id == branch_id)
+    if len(product_ids) <= 50:
+        query = query.filter(SaleLine.product_id.in_(product_ids))
     rows = query.group_by(SaleLine.product_id, Sale.branch_id).all()
-    return {(product_id, sale_branch_id): last_date for product_id, sale_branch_id, last_date in rows}
+    return {
+        (product_id, sale_branch_id): last_date
+        for product_id, sale_branch_id, last_date in rows
+        if product_id in product_ids
+    }
 
 
 def _stock_status(days_left: float | None) -> str | None:
@@ -1057,6 +1042,28 @@ def _stock_health_from_rows(
     return low_stock_items, dead_stock_items
 
 
+def _prepare_stock_health_inputs(
+    db: Session, branch_id: str | None
+) -> tuple[list[tuple[StockLevel, Product, Branch | None]], list[dict], list[dict]]:
+    """Shared stock-health fetcher scoping _last_sale_dates strictly to dead-stock candidates."""
+    rows = _latest_stock_levels(db, branch_id)
+    product_ids = {product.id for _, product, _ in rows}
+    velocity, dead_stock_velocity = _sales_velocities_recent_and_dead_stock(
+        db, branch_id, product_ids
+    )
+    dead_candidate_ids = {
+        product.id
+        for stock_level, product, _ in rows
+        if float(stock_level.on_hand_qty or 0) > 0
+        and dead_stock_velocity.get((product.id, stock_level.branch_id), 0.0) == 0.0
+    }
+    last_sale_dates = _last_sale_dates(db, branch_id, dead_candidate_ids)
+    low_stock_items, dead_stock_items = _stock_health_from_rows(
+        rows, velocity, dead_stock_velocity, last_sale_dates
+    )
+    return rows, low_stock_items, dead_stock_items
+
+
 def compute_stock_health(db: Session, branch_id: str | None) -> tuple[list[dict], list[dict]]:
     """Every low-stock and dead-stock item, uncapped (unlike the Inventory tab's own
     LOW_STOCK_ITEMS_LIMIT/DEAD_STOCK_ITEMS_LIMIT slice) — the shared computation behind
@@ -1069,14 +1076,8 @@ def compute_stock_health(db: Session, branch_id: str | None) -> tuple[list[dict]
     `branch_id=None` covers every branch at once, for admin's "all branches" list view
     — see the module docstring for why this is the one exception to "always one branch."
     """
-    rows = _latest_stock_levels(db, branch_id)
-    product_ids = {product.id for _, product, _ in rows}
-    velocity = _sales_velocity(db, branch_id, product_ids)
-    # A second, longer-window velocity check purely to decide "has this sold at all
-    # recently" for dead stock — see DEAD_STOCK_WINDOW_DAYS.
-    dead_stock_velocity = _sales_velocity(db, branch_id, product_ids, window_days=DEAD_STOCK_WINDOW_DAYS)
-    last_sale_dates = _last_sale_dates(db, branch_id, product_ids)
-    return _stock_health_from_rows(rows, velocity, dead_stock_velocity, last_sale_dates)
+    _, low_stock_items, dead_stock_items = _prepare_stock_health_inputs(db, branch_id)
+    return low_stock_items, dead_stock_items
 
 
 def _stock_summary(db: Session, branch_id: str | None) -> dict:
@@ -1089,14 +1090,7 @@ def _stock_summary(db: Session, branch_id: str | None) -> dict:
     deliberately only one place that counts it. A None branch_id intentionally
     produces the all-branches rollup.
     """
-    rows = _latest_stock_levels(db, branch_id)
-    product_ids = {product.id for _, product, _ in rows}
-    velocity = _sales_velocity(db, branch_id, product_ids)
-    dead_stock_velocity = _sales_velocity(db, branch_id, product_ids, window_days=DEAD_STOCK_WINDOW_DAYS)
-    last_sale_dates = _last_sale_dates(db, branch_id, product_ids)
-    low_stock_items, dead_stock_items = _stock_health_from_rows(
-        rows, velocity, dead_stock_velocity, last_sale_dates
-    )
+    rows, low_stock_items, dead_stock_items = _prepare_stock_health_inputs(db, branch_id)
 
     estimated_stock_value = 0.0
     potential_sale_value = 0.0
@@ -1178,101 +1172,136 @@ def build_all_inventory_dashboard(db: Session) -> dict:
 
 
 def _basket_stats(
-    db: Session, branch_id: str, start: date, end: date
+    db: Session, branch_scope: str | list[str], start: date, end: date
 ) -> tuple[float, float, int, dict[int, int]]:
-    """Basket shape (not money) for the period: avg line-items per basket, the % of
-    baskets with exactly one line item, the transaction count, and a line-item-count
-    histogram (buckets 1-5, 6 meaning "6+")."""
-    rows = (
-        db.query(Sale.id, func.count(SaleLine.id))
+    """Basket shape (not money) for the period via two-level SQL aggregation: returns
+    at most 6 histogram bucket rows instead of one row per sale slip."""
+    if not branch_scope:
+        return 0.0, 0.0, 0, {}
+    per_sale = (
+        db.query(Sale.id.label("sale_id"), func.count(SaleLine.id).label("cnt"))
         .join(SaleLine, SaleLine.sale_id == Sale.id)
-        .filter(Sale.branch_id == branch_id, Sale.sale_date >= start, Sale.sale_date <= end)
+        .filter(
+            _branch_predicate(Sale.branch_id, branch_scope),
+            Sale.sale_date >= start,
+            Sale.sale_date <= end,
+        )
         .group_by(Sale.id)
+        .subquery()
+    )
+    bucket_expr = case((per_sale.c.cnt < 6, per_sale.c.cnt), else_=6)
+    rows = (
+        db.query(
+            bucket_expr.label("bucket"),
+            func.count(per_sale.c.sale_id).label("txn_count"),
+            func.coalesce(func.sum(per_sale.c.cnt), 0).label("total_lines"),
+        )
+        .group_by(bucket_expr)
         .all()
     )
-    line_counts = [count for _, count in rows]
-    transaction_count = len(line_counts)
-    avg_items_per_basket = sum(line_counts) / transaction_count if transaction_count else 0.0
-    single_item_count = sum(1 for count in line_counts if count == 1)
+    transaction_count = sum(int(txn_count or 0) for _, txn_count, _ in rows)
+    total_lines = sum(int(lines or 0) for _, _, lines in rows)
+    histogram = {int(bucket): int(txn_count) for bucket, txn_count, _ in rows}
+    avg_items_per_basket = total_lines / transaction_count if transaction_count else 0.0
+    single_item_count = histogram.get(1, 0)
     single_item_share_pct = (
         single_item_count / transaction_count * 100 if transaction_count else 0.0
     )
-    histogram: dict[int, int] = {}
-    for count in line_counts:
-        bucket = count if count < 6 else 6
-        histogram[bucket] = histogram.get(bucket, 0) + 1
     return avg_items_per_basket, single_item_share_pct, transaction_count, histogram
 
 
 def _conversion_stats(
-    db: Session, branch_id: str, start: date, end: date
+    db: Session, branch_scope: str | list[str], start: date, end: date
 ) -> tuple[float | None, int, int, int]:
-    """Conversion rate across days with zero-selling records in this period:
-    sales_slips ÷ (sales_slips + zero_selling_records) * 100.
-
-    Only days with zero-selling records are counted. Returns (None, 0, 0, 0)
-    if no zero-selling records exist in the period.
-    """
-    zero_days = (
+    """Conversion rate across (branch, day) pairs with zero-selling records in this
+    period: sales_slips / (sales_slips + zero_selling_records) * 100."""
+    if not branch_scope:
+        return None, 0, 0, 0
+    zero_rows = (
         db.query(
+            ZeroSellingRecord.branch_id,
             ZeroSellingRecord.sale_date,
             func.count(ZeroSellingRecord.id).label("zero_count"),
         )
         .filter(
-            ZeroSellingRecord.branch_id == branch_id,
+            _branch_predicate(ZeroSellingRecord.branch_id, branch_scope),
             ZeroSellingRecord.sale_date >= start,
             ZeroSellingRecord.sale_date <= end,
         )
-        .group_by(ZeroSellingRecord.sale_date)
+        .group_by(ZeroSellingRecord.branch_id, ZeroSellingRecord.sale_date)
         .all()
     )
-    if not zero_days:
+    if not zero_rows:
         return None, 0, 0, 0
 
-    dates_with_records = [d for d, _ in zero_days]
-    total_zero = sum(int(c) for _, c in zero_days)
+    zero_keys = {(bid, sdate) for bid, sdate, _ in zero_rows}
+    total_zero = sum(int(c) for _, _, c in zero_rows)
+    dates_needed = {sdate for _, sdate in zero_keys}
 
-    sales_count = (
-        db.query(func.count(Sale.id))
+    sales_by_day = (
+        db.query(Sale.branch_id, Sale.sale_date, func.count(Sale.id))
         .filter(
-            Sale.branch_id == branch_id,
-            Sale.sale_date.in_(dates_with_records),
+            _branch_predicate(Sale.branch_id, branch_scope),
+            Sale.sale_date.in_(dates_needed),
         )
-        .scalar()
-        or 0
-    )
-    sales_count = int(sales_count)
-    denominator = sales_count + total_zero
-    if denominator == 0:
-        return None, 0, 0, len(dates_with_records)
-
-    conversion_rate = (sales_count / denominator) * 100.0
-    return conversion_rate, sales_count, total_zero, len(dates_with_records)
-
-
-def _footfall_heatmap(db: Session, branch_id: str, start: date, end: date) -> list[dict]:
-    """The same weekday × hour-band grid as Revenue's heatmap, bucketed by transaction
-    count instead of revenue — a busy-but-low-ticket hour and a quiet-but-high-ticket
-    one can diverge, so this is queried directly from Sale rather than derived from the
-    revenue heatmap."""
-    rows = (
-        db.query(Sale.sale_date, Sale.sale_time)
-        .filter(Sale.branch_id == branch_id, Sale.sale_date >= start, Sale.sale_date <= end)
+        .group_by(Sale.branch_id, Sale.sale_date)
         .all()
     )
-    return _bucket_heatmap(
-        ((sale_date, sale_time, 1) for sale_date, sale_time in rows),
+    sales_count = sum(
+        int(cnt)
+        for bid, sdate, cnt in sales_by_day
+        if (bid, sdate) in zero_keys
+    )
+    denominator = sales_count + total_zero
+    if denominator == 0:
+        return None, 0, 0, len(dates_needed)
+
+    conversion_rate = (sales_count / denominator) * 100.0
+    return conversion_rate, sales_count, total_zero, len(dates_needed)
+
+
+def _footfall_heatmap(
+    db: Session, branch_scope: str | list[str], start: date, end: date
+) -> list[dict]:
+    """The same weekday x hour-band grid as Revenue's heatmap, bucketed by transaction count."""
+    if not branch_scope:
+        return []
+    fallback_time = _fallback_sale_time_expr()
+    rows = (
+        db.query(Sale.sale_date, Sale.sale_hour, fallback_time, func.count(Sale.id))
+        .filter(
+            _branch_predicate(Sale.branch_id, branch_scope),
+            Sale.sale_date >= start,
+            Sale.sale_date <= end,
+        )
+        .group_by(Sale.sale_date, Sale.sale_hour, fallback_time)
+        .all()
+    )
+    return _bucket_heatmap_grouped(
+        (
+            (sale_date, sale_hour, sale_time, int(cnt or 0))
+            for sale_date, sale_hour, sale_time, cnt in rows
+        ),
         "transaction_count",
     )
 
 
-def _transaction_count_trend(db: Session, branch_id: str, start: date, end: date) -> list[dict]:
-    """Daily transaction (basket) count over the period — the day-by-day footfall trend
-    that complements the weekday x hour Busy Hours heatmap, which shows the recurring
-    pattern but not how the whole period actually moved day to day."""
+def _transaction_count_trend(
+    db: Session, branch_scope: str | list[str], start: date, end: date
+) -> list[dict]:
+    """Daily transaction (basket) count over the period across one or more branches."""
+    if not branch_scope:
+        return [
+            {"date": day.isoformat(), "transaction_count": 0}
+            for day in _each_day(start, end)
+        ]
     rows = (
         db.query(Sale.sale_date, func.count(func.distinct(Sale.id)))
-        .filter(Sale.branch_id == branch_id, Sale.sale_date >= start, Sale.sale_date <= end)
+        .filter(
+            _branch_predicate(Sale.branch_id, branch_scope),
+            Sale.sale_date >= start,
+            Sale.sale_date <= end,
+        )
         .group_by(Sale.sale_date)
         .all()
     )
@@ -1338,62 +1367,26 @@ def build_all_customer_dashboard(
     date_to: date | None = None,
     month: str | None = None,
 ) -> dict:
-    """Aggregate the Customer tab across every retail branch."""
+    """Aggregate the Customer tab across every retail branch in batched SQL queries."""
     period_range = resolve_period(
         period, date_from=date_from, date_to=date_to, month=month, comparison="year_ago"
     )
     branches = list_retail_branches(db).all()
-    transaction_count = previous_transaction_count = 0
-    sales_count = previous_sales_count = 0
-    zero_count = previous_zero_count = 0
-    trend_by_date: dict[str, int] = {}
-    heatmap_by_key: dict[tuple[int, str], int] = {}
-    histogram: dict[int, int] = {}
+    branch_ids = [branch.id for branch in branches]
 
-    for branch in branches:
-        _, _, current_transactions, current_histogram = _basket_stats(
-            db, branch.id, period_range.start, period_range.end
-        )
-        _, _, previous_transactions, _ = _basket_stats(
-            db, branch.id, period_range.previous_start, period_range.previous_end
-        )
-        _, current_sales, current_zero, _ = _conversion_stats(
-            db, branch.id, period_range.start, period_range.end
-        )
-        _, previous_sales, previous_zero, _ = _conversion_stats(
-            db, branch.id, period_range.previous_start, period_range.previous_end
-        )
-        transaction_count += current_transactions
-        previous_transaction_count += previous_transactions
-        sales_count += current_sales
-        previous_sales_count += previous_sales
-        zero_count += current_zero
-        previous_zero_count += previous_zero
-
-        for items, count in current_histogram.items():
-            histogram[items] = histogram.get(items, 0) + count
-        for point in _transaction_count_trend(
-            db, branch.id, period_range.start, period_range.end
-        ):
-            trend_by_date[point["date"]] = trend_by_date.get(point["date"], 0) + point["transaction_count"]
-        for cell in _footfall_heatmap(db, branch.id, period_range.start, period_range.end):
-            key = (cell["weekday"], cell["hour_band"])
-            heatmap_by_key[key] = heatmap_by_key.get(key, 0) + cell["transaction_count"]
-
-    conversion_rate = (
-        sales_count / (sales_count + zero_count) * 100
-        if sales_count + zero_count
-        else None
+    _, _, transaction_count, histogram = _basket_stats(
+        db, branch_ids, period_range.start, period_range.end
     )
-    previous_conversion_rate = (
-        previous_sales_count / (previous_sales_count + previous_zero_count) * 100
-        if previous_sales_count + previous_zero_count
-        else None
+    _, _, previous_transaction_count, _ = _basket_stats(
+        db, branch_ids, period_range.previous_start, period_range.previous_end
     )
-    heatmap = [
-        {"weekday": weekday, "hour_band": hour_band, "transaction_count": count}
-        for (weekday, hour_band), count in sorted(heatmap_by_key.items())
-    ]
+    conversion_rate, _, _, _ = _conversion_stats(
+        db, branch_ids, period_range.start, period_range.end
+    )
+    previous_conversion_rate, _, _, _ = _conversion_stats(
+        db, branch_ids, period_range.previous_start, period_range.previous_end
+    )
+    heatmap = _footfall_heatmap(db, branch_ids, period_range.start, period_range.end)
     busiest_hour = max(heatmap, key=lambda cell: cell["transaction_count"], default=None)
 
     return {
@@ -1406,10 +1399,9 @@ def build_all_customer_dashboard(
         "conversion_rate": _optional_kpi(conversion_rate, previous_conversion_rate),
         "busiest_hour": busiest_hour,
         "footfall_heatmap": heatmap,
-        "transaction_count_trend": [
-            {"date": day.isoformat(), "transaction_count": trend_by_date.get(day.isoformat(), 0)}
-            for day in _each_day(period_range.start, period_range.end)
-        ],
+        "transaction_count_trend": _transaction_count_trend(
+            db, branch_ids, period_range.start, period_range.end
+        ),
         "items_per_basket_histogram": [
             {"items": items, "count": count} for items, count in sorted(histogram.items())
         ],
@@ -1450,20 +1442,26 @@ def _category_revenue(
 def _hourly_demand(
     db: Session, branch_id: str, start: date, end: date
 ) -> tuple[list[dict], str, str, str]:
-    """Hourly sales demand distribution and its single busiest hour."""
+    """Hourly sales demand distribution and its single busiest hour via SQL GROUP BY."""
+    fallback_time = _fallback_sale_time_expr()
     sales = (
-        db.query(Sale.sale_time, func.coalesce(func.sum(SaleLine.net_amount), 0))
+        db.query(
+            Sale.sale_hour,
+            fallback_time,
+            func.count(func.distinct(Sale.id)),
+            func.coalesce(func.sum(SaleLine.net_amount), 0),
+        )
         .join(SaleLine, SaleLine.sale_id == Sale.id)
         .filter(Sale.branch_id == branch_id, Sale.sale_date >= start, Sale.sale_date <= end)
-        .group_by(Sale.id, Sale.sale_time)
+        .group_by(Sale.sale_hour, fallback_time)
         .all()
     )
     hourly_counts: dict[int, int] = {}
     hourly_revenue: dict[int, float] = {}
-    for sale_time, amount in sales:
-        hr = _parse_hour(sale_time)
+    for sale_hour, sale_time, txn_cnt, amount in sales:
+        hr = sale_hour if sale_hour is not None else _parse_hour(sale_time)
         if hr is not None:
-            hourly_counts[hr] = hourly_counts.get(hr, 0) + 1
+            hourly_counts[hr] = hourly_counts.get(hr, 0) + int(txn_cnt or 0)
             hourly_revenue[hr] = hourly_revenue.get(hr, 0.0) + float(amount or 0)
 
     all_hours = sorted(hourly_counts.keys())
@@ -1515,19 +1513,10 @@ def build_summary_dashboard(
     month: str | None = None,
 ) -> dict:
     period_range = resolve_period(period, date_from=date_from, date_to=date_to, month=month)
-    net_revenue, transaction_count = _revenue_totals(
-        db, branch_id, period_range.start, period_range.end
-    )
-    _, cogs, _, _, _, _ = _cost_totals_and_products(
-        db, branch_id, period_range.start, period_range.end
-    )
-
-    gross_profit = net_revenue - cogs
-    profit_margin_pct = (gross_profit / net_revenue * 100) if net_revenue > 0 else 0.0
-    avg_sale = net_revenue / transaction_count if transaction_count else 0.0
-
-    qty_sold_row = (
+    summary_row = (
         db.query(
+            func.coalesce(func.sum(SaleLine.net_amount), 0),
+            func.count(func.distinct(Sale.id)),
             func.coalesce(func.sum(SaleLine.qty), 0),
             func.count(func.distinct(SaleLine.product_id)),
         )
@@ -1535,8 +1524,17 @@ def build_summary_dashboard(
         .filter(Sale.branch_id == branch_id, Sale.sale_date >= period_range.start, Sale.sale_date <= period_range.end)
         .one()
     )
-    quantity_sold = float(qty_sold_row[0])
-    selling_sku_count = int(qty_sold_row[1])
+    net_revenue = float(summary_row[0])
+    transaction_count = int(summary_row[1])
+    quantity_sold = float(summary_row[2])
+    selling_sku_count = int(summary_row[3])
+    _, cogs, _ = _cost_totals_only(
+        db, branch_id, period_range.start, period_range.end
+    )
+
+    gross_profit = net_revenue - cogs
+    profit_margin_pct = (gross_profit / net_revenue * 100) if net_revenue > 0 else 0.0
+    avg_sale = net_revenue / transaction_count if transaction_count else 0.0
 
     stock_summary = _stock_summary(db, branch_id)
     as_of = stock_summary["as_of"]
@@ -1603,6 +1601,90 @@ def build_summary_dashboard(
     }
 
 
+def _cost_by_branch(
+    db: Session, branch_ids: list[str], start: date, end: date
+) -> dict[str, float]:
+    """Batched COGS total per branch using a single SQL query and shared pricer."""
+    if not branch_ids:
+        return {}
+    agg_rows = (
+        db.query(
+            Sale.branch_id,
+            SaleLine.product_id,
+            Sale.sale_date,
+            func.coalesce(func.sum(SaleLine.qty), 0),
+        )
+        .join(Sale, SaleLine.sale_id == Sale.id)
+        .filter(
+            Sale.branch_id.in_(branch_ids),
+            Sale.sale_date >= start,
+            Sale.sale_date <= end,
+        )
+        .group_by(Sale.branch_id, SaleLine.product_id, Sale.sale_date)
+        .all()
+    )
+    if not agg_rows:
+        return {}
+    price_for = sale_line_pricer(
+        db, {product_id for _, product_id, _, _ in agg_rows}, date_from=start, date_to=end
+    )
+    cogs_by_branch: dict[str, float] = {}
+    for bid, product_id, sale_date, sum_qty in agg_rows:
+        if bid is None:
+            continue
+        buying_price, _ = price_for(product_id, sale_date)
+        if buying_price is not None:
+            cogs_by_branch[bid] = cogs_by_branch.get(bid, 0.0) + float(buying_price) * float(sum_qty or 0)
+    return cogs_by_branch
+
+
+def _stock_summaries_by_branch(db: Session, branch_ids: list[str]) -> dict[str, dict]:
+    """Compute per-branch inventory summary metrics in one batched pass across all branches."""
+    if not branch_ids:
+        return {}
+    rows = _latest_stock_levels(db, None)
+    branch_set = set(branch_ids)
+    filtered_rows = [row for row in rows if row[0].branch_id in branch_set]
+    if not filtered_rows:
+        return {}
+
+    product_ids = {product.id for _, product, _ in filtered_rows}
+    dead_stock_velocity = _sales_velocity(db, None, product_ids, window_days=DEAD_STOCK_WINDOW_DAYS)
+
+    rows_by_branch: dict[str, list[tuple[StockLevel, Product, Branch | None]]] = {}
+    for stock_level, product, branch in filtered_rows:
+        if stock_level.branch_id is not None:
+            rows_by_branch.setdefault(stock_level.branch_id, []).append(
+                (stock_level, product, branch)
+            )
+
+    summaries: dict[str, dict] = {}
+    for bid, b_rows in rows_by_branch.items():
+        dead_count = 0
+        estimated_stock_value = 0.0
+        latest_snapshot_at = None
+        for stock_level, product, _ in b_rows:
+            on_hand_qty = float(stock_level.on_hand_qty or 0)
+            buying_price = (
+                float(stock_level.buying_price)
+                if stock_level.buying_price is not None
+                else None
+            )
+            if buying_price is not None:
+                estimated_stock_value += on_hand_qty * buying_price
+            if on_hand_qty > 0 and dead_stock_velocity.get((product.id, bid), 0.0) == 0.0:
+                dead_count += 1
+            if latest_snapshot_at is None or stock_level.snapshot_at > latest_snapshot_at:
+                latest_snapshot_at = stock_level.snapshot_at
+        summaries[bid] = {
+            "as_of": latest_snapshot_at.isoformat() if latest_snapshot_at else None,
+            "sku_count": len(b_rows),
+            "dead_stock_count": dead_count,
+            "estimated_stock_value": estimated_stock_value,
+        }
+    return summaries
+
+
 def build_all_summary_dashboard(
     db: Session,
     period: PeriodKey,
@@ -1610,20 +1692,71 @@ def build_all_summary_dashboard(
     date_to: date | None = None,
     month: str | None = None,
 ) -> dict:
-    """Build the executive summary across every retail branch.
-
-    The branch rows intentionally reuse the same revenue, cost, stock and pricing
-    helpers as the branch dashboard. This keeps the all-branches screen a rollup of
-    the numbers users see after opening a branch, rather than a second definition of
-    sales or profit.
-    """
+    """Build the executive summary across every retail branch using batched SQL."""
     period_range = resolve_period(
         period, date_from=date_from, date_to=date_to, month=month, comparison="year_ago"
     )
     branches = list_retail_branches(db).all()
+    branch_ids = [branch.id for branch in branches]
+
+    current_rows = (
+        db.query(
+            Sale.branch_id,
+            Sale.sale_date,
+            func.coalesce(func.sum(SaleLine.net_amount), 0),
+            func.coalesce(func.sum(SaleLine.qty), 0),
+            func.count(func.distinct(Sale.id)),
+        )
+        .join(SaleLine, SaleLine.sale_id == Sale.id)
+        .filter(
+            Sale.branch_id.in_(branch_ids),
+            Sale.sale_date >= period_range.start,
+            Sale.sale_date <= period_range.end,
+        )
+        .group_by(Sale.branch_id, Sale.sale_date)
+        .all()
+        if branch_ids
+        else []
+    )
+    prev_rows = (
+        db.query(
+            Sale.branch_id,
+            func.coalesce(func.sum(SaleLine.net_amount), 0),
+        )
+        .join(SaleLine, SaleLine.sale_id == Sale.id)
+        .filter(
+            Sale.branch_id.in_(branch_ids),
+            Sale.sale_date >= period_range.previous_start,
+            Sale.sale_date <= period_range.previous_end,
+        )
+        .group_by(Sale.branch_id)
+        .all()
+        if branch_ids
+        else []
+    )
+
+    rev_by_branch: dict[str, float] = {}
+    qty_by_branch: dict[str, float] = {}
+    txn_by_branch: dict[str, int] = {}
+    monthly_rev_by_branch: dict[str, dict[int, float]] = {}
+    for bid, sale_date, net, qty, txns in current_rows:
+        if bid is None:
+            continue
+        rev_val = float(net or 0)
+        rev_by_branch[bid] = rev_by_branch.get(bid, 0.0) + rev_val
+        qty_by_branch[bid] = qty_by_branch.get(bid, 0.0) + float(qty or 0)
+        txn_by_branch[bid] = txn_by_branch.get(bid, 0) + int(txns or 0)
+        m_map = monthly_rev_by_branch.setdefault(bid, {m: 0.0 for m in range(1, 13)})
+        m_map[sale_date.month] += rev_val
+
+    prev_rev_by_branch = {
+        bid: float(net or 0) for bid, net in prev_rows if bid is not None
+    }
+    cogs_by_branch = _cost_by_branch(db, branch_ids, period_range.start, period_range.end)
+    stock_by_branch = _stock_summaries_by_branch(db, branch_ids)
+
     branch_rows: list[dict] = []
     monthly_by_branch: list[dict] = []
-
     total_revenue = 0.0
     total_profit = 0.0
     total_transactions = 0
@@ -1633,16 +1766,11 @@ def build_all_summary_dashboard(
     latest_as_of: str | None = None
 
     for branch in branches:
-        current_revenue, transactions = _revenue_totals(
-            db, branch.id, period_range.start, period_range.end
-        )
-        previous_revenue, _ = _revenue_totals(
-            db, branch.id, period_range.previous_start, period_range.previous_end
-        )
-        _, cogs, _, _, _, _ = _cost_totals_and_products(
-            db, branch.id, period_range.start, period_range.end
-        )
-        quantity = _quantity_sold(db, branch.id, period_range.start, period_range.end)
+        current_revenue = rev_by_branch.get(branch.id, 0.0)
+        transactions = txn_by_branch.get(branch.id, 0)
+        quantity = qty_by_branch.get(branch.id, 0.0)
+        previous_revenue = prev_rev_by_branch.get(branch.id, 0.0)
+        cogs = cogs_by_branch.get(branch.id, 0.0)
         previous_growth = (
             (current_revenue - previous_revenue) / previous_revenue * 100
             if previous_revenue
@@ -1650,7 +1778,10 @@ def build_all_summary_dashboard(
         )
         profit = current_revenue - cogs
         margin = profit / current_revenue * 100 if current_revenue else 0.0
-        stock = _stock_summary(db, branch.id)
+        stock = stock_by_branch.get(
+            branch.id,
+            {"as_of": None, "sku_count": 0, "dead_stock_count": 0, "estimated_stock_value": 0.0},
+        )
         inventory_value = float(stock["estimated_stock_value"] or 0)
         stock_as_of = stock["as_of"]
         if stock_as_of and (latest_as_of is None or stock_as_of > latest_as_of):
@@ -1670,14 +1801,12 @@ def build_all_summary_dashboard(
             }
         )
 
-        monthly = _monthly_sales_totals(
-            db, branch.id, period_range.start, period_range.end
-        )
+        b_months = monthly_rev_by_branch.get(branch.id, {})
         monthly_by_branch.append(
             {
                 "branch_id": branch.id,
                 "branch_name": branch.name,
-                "monthly": [monthly[month]["revenue"] for month in range(1, 13)],
+                "monthly": [b_months.get(month, 0.0) for month in range(1, 13)],
             }
         )
 

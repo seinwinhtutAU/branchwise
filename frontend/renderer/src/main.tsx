@@ -1,6 +1,7 @@
 import "@renderer/lib/demoMock";
 import React from "react";
 import ReactDOM from "react-dom/client";
+import { defaultShouldDehydrateQuery } from "@tanstack/react-query";
 import { PersistQueryClientProvider } from "@tanstack/react-query-persist-client";
 import { createSyncStoragePersister } from "@tanstack/query-sync-storage-persister";
 import App from "./App";
@@ -30,6 +31,20 @@ const persister = createSyncStoragePersister({
   key: "branchwise:react-query-cache:v1",
 });
 
+const HEAVY_WHOLESALE_LIST_KEYS = new Set([
+  "orders",
+  "supplier-vouchers",
+  "receivings",
+  "shipments",
+  "stock",
+  "inventory",
+  "write-offs",
+  "finance",
+  "customer-payments",
+  "customer-deliveries",
+  "search",
+]);
+
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
   <React.StrictMode>
     <PersistQueryClientProvider
@@ -37,6 +52,21 @@ ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
       persistOptions={{
         persister,
         maxAge: 7 * 24 * 60 * 60 * 1000,
+        dehydrateOptions: {
+          shouldDehydrateQuery: (query) => {
+            if (!defaultShouldDehydrateQuery(query)) return false;
+            const key = query.queryKey;
+            if (
+              Array.isArray(key) &&
+              key[0] === "wholesale" &&
+              typeof key[1] === "string" &&
+              HEAVY_WHOLESALE_LIST_KEYS.has(key[1])
+            ) {
+              return false;
+            }
+            return true;
+          },
+        },
         // v2: several wholesale API response shapes changed (monitoring, master data,
         // write-offs, reports, multi-currency order/voucher/receiving lines) since v1 was
         // cached — a stale v1 cache was missing fields the current code reads

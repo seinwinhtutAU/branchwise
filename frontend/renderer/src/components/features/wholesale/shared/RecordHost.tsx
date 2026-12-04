@@ -1,9 +1,8 @@
 import React from "react";
 import { type Session } from "@renderer/lib/auth";
-import { SalePage } from "../orders/SalePage";
 import { PurchasePage } from "../vouchers/PurchasePage";
-import { NewSalePage, type NewSalePrefill } from "../orders/NewSalePage";
-import { WhatToBuyPage } from "../vouchers/WhatToBuyPage";
+import { type StandaloneReceivingTarget } from "../receiving/receivings";
+import { CustomerDeliverPage } from "../customers/CustomerDeliverPage";
 import { useHydrateMasterData } from "../masterData/masterData";
 import {
   NewPurchasePage,
@@ -17,6 +16,7 @@ export type RecordKind =
   | "splitShipment"
   | "money"
   | "order"
+  | "customerDeliver"
   | "voucher"
   | "shipment"
   | "receiving"
@@ -26,6 +26,8 @@ export type RecordKind =
 
 interface RecordPrefill {
   customer?: string;
+  orderDate?: string;
+  deliveryBatchKey?: string;
   supplier?: string;
   stockCode?: string;
   quantity?: number;
@@ -52,6 +54,7 @@ export interface ActiveRecord {
     | "shipped"
     | "arrived"
     | "paid"
+    | "costs"
     | "stockIn"
     | "stockCount";
 }
@@ -61,12 +64,16 @@ export function RecordHost({
   activeRecord,
   onClose,
   onOpenRecord,
+  onOpenStandaloneReceiving,
   onUnsavedChange,
 }: {
   session: Session;
   activeRecord: ActiveRecord | null;
   onClose: () => void;
   onOpenRecord?: (record: ActiveRecord) => void;
+  onOpenStandaloneReceiving?: (
+    target?: string | StandaloneReceivingTarget,
+  ) => void;
   /** Whether the open order or voucher has edits that are not saved yet. */
   onUnsavedChange?: (dirty: boolean) => void;
 }): React.JSX.Element | null {
@@ -77,77 +84,48 @@ export function RecordHost({
 
   if (!activeRecord) return null;
 
-  if (activeRecord.kind === "newSale") {
-    return (
-      <NewSalePage
-        session={session}
-        prefill={activeRecord.prefill as NewSalePrefill | undefined}
-        onBack={onClose}
-      />
-    );
-  }
-
-  if (activeRecord.kind === "whatToBuy") {
-    return (
-      <WhatToBuyPage
-        session={session}
-        supplier={activeRecord.prefill?.supplier}
-        onBack={onClose}
-        onCreateVoucher={(prefill) =>
-          onOpenRecord?.({ kind: "newPurchase", prefill })
-        }
-        onOpenOrder={(orderId) =>
-          onOpenRecord?.({ kind: "order", id: orderId })
-        }
-      />
-    );
-  }
-
-  if (activeRecord.kind === "newPurchase") {
+  if (
+    activeRecord.kind === "newPurchase" ||
+    activeRecord.kind === "newSale" ||
+    activeRecord.kind === "whatToBuy"
+  ) {
     return (
       <NewPurchasePage
+        key={
+          activeRecord.id ||
+          (activeRecord.prefill
+            ? `purchase-${JSON.stringify(activeRecord.prefill)}`
+            : "newPurchase")
+        }
         session={session}
         prefill={activeRecord.prefill as NewPurchasePrefill | undefined}
         onBack={onClose}
+        onUnsavedChange={onUnsavedChange}
       />
     );
   }
 
-  if (activeRecord.kind === "order") {
-    const isFulfill =
-      activeRecord.focus === "allocate" || activeRecord.focus === "deliver";
+  if (
+    activeRecord.kind === "customerDeliver" &&
+    activeRecord.prefill?.customer
+  ) {
+    const initialTab =
+      activeRecord.focus === "deliveries" ? "deliveries" : "items";
     return (
-      <SalePage
-        key={`order-${activeRecord.id ?? activeRecord.referenceNo}`}
+      <CustomerDeliverPage
+        key={`customer-deliver-${activeRecord.prefill.customer}-${activeRecord.prefill.orderDate ?? "all"}`}
         session={session}
-        orderId={activeRecord.id}
-        orderNo={activeRecord.referenceNo}
-        initialTab={
-          isFulfill
-            ? "deliveries"
-            : activeRecord.focus === "payments" ||
-                activeRecord.focus === "recordPayment"
-              ? "payments"
-              : activeRecord.focus === "deliveries"
-                ? "deliveries"
-                : "items"
-        }
-        initialFulfillSubTab={
-          activeRecord.focus === "allocate"
-            ? "allocate"
-            : activeRecord.focus === "deliver"
-              ? "deliver"
-              : undefined
-        }
-        initialPaymentOpen={activeRecord.focus === "recordPayment"}
+        customerName={activeRecord.prefill.customer}
+        orderDate={activeRecord.prefill.orderDate ?? null}
+        initialTab={initialTab}
+        initialDeliveryBatchKey={activeRecord.prefill.deliveryBatchKey ?? null}
         onClose={onClose}
         onUnsavedChange={onUnsavedChange}
-        onOpenRecord={(target) =>
+        onOpenVoucher={(voucherId) =>
           onOpenRecord?.({
-            kind: target.kind,
-            id: target.id,
-            referenceNo: target.referenceNo,
-            focus: target.focus,
+            kind: "voucher",
+            id: voucherId,
+            focus: "ordered",
           })
         }
       />
@@ -156,19 +134,22 @@ export function RecordHost({
 
   if (
     activeRecord.kind === "voucher" ||
+    activeRecord.kind === "order" ||
     activeRecord.kind === "shipment" ||
     activeRecord.kind === "receiving"
   ) {
     const initialTab =
       activeRecord.kind === "shipment" || activeRecord.focus === "shipped"
         ? "shipped"
-        : activeRecord.kind === "receiving" || activeRecord.focus === "arrived"
+        : activeRecord.kind === "receiving" ||
+            activeRecord.focus === "arrived" ||
+            activeRecord.focus === "stockIn" ||
+            activeRecord.focus === "stockCount"
           ? "arrived"
-          : activeRecord.focus === "stockIn" ||
-              activeRecord.focus === "stockCount"
-            ? "moved"
-            : activeRecord.focus === "paid"
-              ? "paid"
+          : activeRecord.focus === "paid"
+            ? "paid"
+            : activeRecord.focus === "costs"
+              ? "costs"
               : "ordered";
 
     return (
@@ -178,13 +159,16 @@ export function RecordHost({
         voucherId={activeRecord.id}
         voucherNo={activeRecord.referenceNo}
         initialTab={initialTab}
-        initialMoveView={
-          activeRecord.focus === "stockCount" ? "to_count" : undefined
-        }
         initialShipmentId={activeRecord.shipmentId}
         initialStopId={activeRecord.stopId}
+        initialDeliverCustomer={
+          activeRecord.focus === "deliver"
+            ? (activeRecord.prefill?.customer ?? null)
+            : null
+        }
         onClose={onClose}
         onUnsavedChange={onUnsavedChange}
+        onOpenStandaloneReceiving={onOpenStandaloneReceiving}
         onOpenRecord={(target) =>
           onOpenRecord?.({
             kind: target.kind,

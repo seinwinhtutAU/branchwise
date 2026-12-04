@@ -28,8 +28,8 @@ const STAGE_TONES: Record<VoucherStage, PillTone> = {
   "On the way": "neutral",
   "At receiving gate": "brand",
   "Counted at receiving": "success",
-  "Partly moved to warehouse": "warning",
-  "Moved to warehouse": "success",
+  "Partly stocked in warehouse": "warning",
+  "Stocked in warehouse": "success",
 };
 
 export function VoucherStageBadge({
@@ -42,7 +42,7 @@ export function VoucherStageBadge({
   /** Where the products were moved to; shown when hovering a moved badge. */
   places?: string[];
 }): React.JSX.Element {
-  const moved = stage === "Moved to warehouse" || stage === "Partly moved to warehouse";
+  const moved = stage === "Stocked in warehouse" || stage === "Partly stocked in warehouse";
   return (
     <Pill
       tone={STAGE_TONES[stage]}
@@ -120,7 +120,7 @@ export function RowMenu({
         >
           <MenuItem
             icon={<PencilIcon className="w-4 h-4" />}
-            label="Open voucher"
+            label="Voucher details"
             onClick={() => {
               setOpen(false);
               onOpen();
@@ -179,24 +179,33 @@ export function RowMenu({
           {onCost && (
             <MenuItem
               icon={<DollarIcon className="w-4 h-4" />}
-              label="Add transportation cost"
+              label="Add transport cost"
               onClick={() => {
                 setOpen(false);
                 onCost();
               }}
             />
           )}
-          {onDelete && canDelete && (
-            <MenuItem
-              icon={<TrashIcon className="w-4 h-4" />}
-              label="Delete voucher"
-              danger
-              onClick={() => {
-                setOpen(false);
-                onDelete?.();
-              }}
-            />
-          )}
+          {onDelete &&
+            (canDelete ? (
+              <MenuItem
+                icon={<TrashIcon className="w-4 h-4" />}
+                label="Delete voucher"
+                danger
+                onClick={() => {
+                  setOpen(false);
+                  onDelete?.();
+                }}
+              />
+            ) : (
+              <div
+                className="px-3.5 py-2 text-xs text-text-muted flex items-center gap-2 cursor-not-allowed opacity-60"
+                title="Cannot delete voucher with recorded shipments, receivings, or payments"
+              >
+                <TrashIcon className="w-4 h-4 text-text-muted" />
+                <span>Delete voucher</span>
+              </div>
+            ))}
         </FloatingLayer>
       )}
     </div>

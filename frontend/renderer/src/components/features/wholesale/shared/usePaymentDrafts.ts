@@ -88,6 +88,11 @@ export function usePaymentDrafts(
           edit.amount !== p.amount ||
           edit.original_amount !== p.original_amount ||
           edit.exchange_rate !== p.exchange_rate ||
+          edit.image_url !== p.image_url ||
+          JSON.stringify(edit.image_urls ?? []) !==
+            JSON.stringify(
+              p.image_urls ?? (p.image_url ? [p.image_url] : []),
+            ) ||
           edit.note !== (p.note ?? ""))
       );
     }) || readyNewPayments.length > 0;
@@ -116,6 +121,8 @@ export function usePaymentDrafts(
           currency_code: row.currency_code,
           original_amount: row.original_amount,
           exchange_rate: row.exchange_rate,
+          image_url: row.image_url,
+          image_urls: row.image_urls ?? (row.image_url ? [row.image_url] : []),
           note: row.note,
         });
         setNewPayments((current) =>

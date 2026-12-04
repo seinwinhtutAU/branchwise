@@ -32,65 +32,55 @@ export function VoucherInfoDialog({
     discount_kind: DiscountKind;
     discount_value: number;
     discount_exchange_rate: number | null;
-  }) => void;
+  }) => Promise<void> | void;
 }): React.JSX.Element | null {
   const [supplierName, setSupplierName] = useState(voucher.supplier_name);
   const [voucherDate, setVoucherDate] = useState(voucher.voucher_date);
   const [gate, setGate] = useState(voucher.receiving_gate ?? "");
-  // A discount saved as a percentage (no longer offered) is shown as the Kyat it came to.
-  const wasPercent = voucher.discount_kind === "percent";
-  const [discountKind, setDiscountKind] = useState<DiscountKind>(
-    wasPercent ? "amount" : (voucher.discount_kind ?? "none"),
-  );
-  const [discountValue, setDiscountValue] = useState(
-    wasPercent
-      ? String(voucher.discount_amount ?? "")
-      : voucher.discount_value
-        ? String(voucher.discount_value)
-        : "",
-  );
+  const [discountKind, setDiscountKind] = useState<DiscountKind>(voucher.discount_kind ?? "none");
+  const [discountValue, setDiscountValue] = useState(voucher.discount_value ? String(voucher.discount_value) : "");
   const [discountRate, setDiscountRate] = useState(
     voucher.discount_exchange_rate
       ? String(voucher.discount_exchange_rate)
       : "",
   );
+  const [saving, setSaving] = useState(false);
 
   useEffect(() => {
     if (!open) return;
     setSupplierName(voucher.supplier_name);
     setVoucherDate(voucher.voucher_date);
     setGate(voucher.receiving_gate ?? "");
-    setDiscountKind(wasPercent ? "amount" : (voucher.discount_kind ?? "none"));
-    setDiscountValue(
-      wasPercent
-        ? String(voucher.discount_amount ?? "")
-        : voucher.discount_value
-          ? String(voucher.discount_value)
-          : "",
-    );
+    setDiscountKind(voucher.discount_kind ?? "none");
+    setDiscountValue(voucher.discount_value ? String(voucher.discount_value) : "");
     setDiscountRate(
       voucher.discount_exchange_rate
         ? String(voucher.discount_exchange_rate)
         : "",
     );
-  }, [open, voucher, wasPercent]);
+  }, [open, voucher]);
 
   if (!open) return null;
 
-  function handleSubmit(): void {
-    if (!supplierName.trim() || !voucherDate) return;
-    onSave({
-      supplier_name: supplierName.trim(),
-      voucher_date: voucherDate,
-      receiving_gate: gate.trim(),
-      discount_kind: Number(discountValue) > 0 ? discountKind : "none",
-      discount_value: Number(discountValue) || 0,
-      discount_exchange_rate:
-        Number(discountValue) > 0 && discountKind === "baht"
-          ? Number(discountRate) || null
-          : null,
-    });
-    onClose();
+  async function handleSubmit(): Promise<void> {
+    if (!supplierName.trim() || !voucherDate || saving) return;
+    setSaving(true);
+    try {
+      await onSave({
+        supplier_name: supplierName.trim(),
+        voucher_date: voucherDate,
+        receiving_gate: gate.trim(),
+        discount_kind: Number(discountValue) > 0 ? discountKind : "none",
+        discount_value: Number(discountValue) || 0,
+        discount_exchange_rate:
+          Number(discountValue) > 0 && discountKind === "baht"
+            ? Number(discountRate) || null
+            : null,
+      });
+      onClose();
+    } finally {
+      setSaving(false);
+    }
   }
 
   const discountNeedsRate =
@@ -104,26 +94,26 @@ export function VoucherInfoDialog({
 
   return (
     <Modal
-      title="Edit voucher information"
+      title="Edit voucher"
       subtitle={voucher.voucher_no}
       size="md"
-      onClose={onClose}
-      onSubmit={handleSubmit}
+      loading={saving}
+      onClose={() => {
+        if (!saving) onClose();
+      }}
+      onSubmit={() => void handleSubmit()}
       actions={
         <>
-          <Button type="button" variant="secondary" size="md" onClick={onClose}>
+          <Button type="button" variant="secondary" size="md" disabled={saving} onClick={onClose}>
             Cancel
           </Button>
-          <Button type="submit" variant="primary" size="md" disabled={!canSave}>
+          <Button type="submit" variant="primary" size="md" loading={saving} disabled={!canSave}>
             Save
           </Button>
         </>
       }
     >
-      <ModalSection
-        title="Supplier"
-        hint="Who the voucher is made with and where it should arrive"
-      >
+      <ModalSection title="Supplier">
         <div className="flex flex-col gap-3">
           <NamedInput
             list="suppliers"
@@ -135,6 +125,7 @@ export function VoucherInfoDialog({
             required
           />
           <PlaceInput
+            role="gate"
             label="Receiving gate"
             placeholder="Choose or type a gate"
             value={gate}
@@ -143,10 +134,7 @@ export function VoucherInfoDialog({
         </div>
       </ModalSection>
 
-      <ModalSection
-        title="Discount"
-        hint="What the supplier takes off the whole voucher"
-      >
+      <ModalSection title="Discount">
         <DiscountInput
           kind={discountKind}
           value={discountValue}
@@ -161,7 +149,7 @@ export function VoucherInfoDialog({
         />
       </ModalSection>
 
-      <ModalSection title="Voucher date" hint="The day the voucher was made">
+      <ModalSection title="Voucher date">
         <Input
           label="Voucher date"
           id="voucher-date-input"

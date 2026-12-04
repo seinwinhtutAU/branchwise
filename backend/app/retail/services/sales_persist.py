@@ -11,6 +11,7 @@ from app.retail.services.import_common import (
     new_import_batch,
     pluralize,
 )
+from app.retail.services.reporting import parse_sale_hour
 
 
 def persist_sales(
@@ -102,6 +103,7 @@ def persist_sales(
             slip_number=str(first["SlipNumber"]),
             sale_date=datetime.date.fromisoformat(first["Date"]),
             sale_time=first["Time"],
+            sale_hour=parse_sale_hour(first["Time"]),
             source_file=source_file,
         )
         db.add(sale)

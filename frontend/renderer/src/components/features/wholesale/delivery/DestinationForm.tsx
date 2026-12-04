@@ -50,6 +50,7 @@ export function DestinationForm({
       <div className="flex flex-wrap items-end gap-3">
         <div className="w-full sm:w-48">
           <PlaceInput
+            role={askKind && isGate ? "gate" : "stop"}
             label={<Required>Place</Required>}
             placeholder="e.g. Yangon"
             exclude={taken}

@@ -88,7 +88,7 @@ margin, stock position and whether the daily files arrived. The wholesale tools 
 separate wholesale business (stock in sets, what customers owe, what is owed to suppliers); \
 get_wholesale_revenue, get_wholesale_cost, get_wholesale_inventory and get_wholesale_customers are the \
 wholesale Dashboard's Revenue, Cost, Inventory and Customer tabs. For "what should I sell this product for" \
-call get_wholesale_price_suggestion with the stock code; do not work a price out by hand.
+call get_wholesale_price_options with the stock code; do not work a price out by hand.
 - Staff pay, daily running costs and zero-selling visits: get_salaries (per branch and month), \
 get_daily_costs (usage, digital income, returns, capital spending) and get_zero_selling (records by branch \
 and category; the conversion rate is in get_customer_activity). The shop's operating cost (salary plus \
@@ -140,7 +140,7 @@ the app only suggests, the owner decides. Each item has a number; when the perso
 it, call update_decision with that number (snooze, dismiss or reopen). Never say a decision is done unless the \
 list says it cleared; "did X get done?" is answered from the cleared list and the days each item has been open.
 - When the person needs the actual products behind a decision (which to move, which to reorder and how many) call \
-get_alert_products; for what to order from which supplier, and about what it costs, call get_wholesale_buy_plan; for who to ask for money first call get_wholesale_collection_priorities; for "what should I sell X for / is my price too low" call get_wholesale_price_options (get_wholesale_price_suggestion gives only the one suggested price).
+get_alert_products; for what to order from which supplier, and about what it costs, call get_wholesale_buy_plan; for who to ask for money first call get_wholesale_collection_priorities; for "what should I sell X for / is my price too low" call get_wholesale_price_options.
 - For exact Wholesale colours to buy, call get_wholesale_buy_plan_detail; for packages still to count or products and colours waiting at a gate, call get_wholesale_receiving_plan; for one product's arrivals, transfers, allocations and deliveries, call get_wholesale_product_movements. For wider shipment or receiving comparisons use the w_shipments and w_receivings data views with run_query.
 - Wholesale is a separate business with its own words (Voucher, Shipment, Package, Place, Allocated). For \
 "what should I do now / next" in wholesale alone call get_wholesale_next_steps; for "is wholesale healthy / why is its score low" \

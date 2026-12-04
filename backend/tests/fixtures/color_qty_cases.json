@@ -13,7 +13,9 @@
     { "text": "black0s", "problem": "\"black0s\" counts nothing." },
     { "text": "black10", "problem": "\"black10\" needs a unit — s for sets, p for pairs, d for dozens." },
     { "text": "black10x", "problem": "\"black10x\" ends in \"x\" — use s for sets, p for pairs, d for dozens." },
-    { "text": "black-10s", "problem": "\"black-10s\" is not a color, a count and a unit, like black10s." }
+    { "text": "black-10s", "problem": "\"black-10s\" is not a color, a count and a unit, like black10s." },
+    { "text": "အနက်10s,Type2 Black5p", "problem": null },
+    { "text": "Blue 2", "problem": "\"Blue 2\" needs a unit — s for sets, p for pairs, d for dozens." }
   ],
   "parses": [
     {

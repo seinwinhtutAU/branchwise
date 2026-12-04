@@ -3,6 +3,7 @@ import { useExplainScreen } from "@renderer/components/features/explain/explainC
 import type { Session } from "@renderer/lib/auth";
 import { apiBaseUrl } from "@renderer/lib/auth";
 import { useUrlQuery } from "@renderer/lib/queryClient";
+import { useSettled } from "@renderer/lib/useSettled";
 import { cn } from "@renderer/lib/utils";
 import {
   useFloating,
@@ -262,6 +263,7 @@ export function PurchasingPage({
     useState<RecommendationFilter>("all");
   const [activeAbcFilter, setActiveAbcFilter] = useState<AbcFilter>("all");
   const [search, setSearch] = useState<string>("");
+  const settledSearch = useSettled(search, 300);
   const [page, setPage] = useState<number>(1);
   const [isExporting, setIsExporting] = useState<boolean>(false);
 
@@ -269,13 +271,13 @@ export function PurchasingPage({
 
   useEffect(() => {
     setPage(1);
-  }, [selectedBranchId]);
+  }, [selectedBranchId, settledSearch, activeRecFilter, activeAbcFilter]);
 
   // Construct URL query for data fetching
   const queryUrl = useMemo(() => {
     const params = new URLSearchParams();
     if (activeBranchId) params.set("branch_id", activeBranchId);
-    if (search.trim()) params.set("search", search.trim());
+    if (settledSearch.trim()) params.set("search", settledSearch.trim());
     if (activeRecFilter !== "all")
       params.set("recommendation", activeRecFilter);
     if (activeAbcFilter !== "all") params.set("abc_class", activeAbcFilter);
@@ -283,7 +285,7 @@ export function PurchasingPage({
     params.set("page_size", String(pageSize));
 
     return `${apiBaseUrl}/api/purchasing/recommendations?${params.toString()}`;
-  }, [activeBranchId, search, activeRecFilter, activeAbcFilter, page]);
+  }, [activeBranchId, settledSearch, activeRecFilter, activeAbcFilter, page]);
 
   const { data, isRefreshing, failed, reload } =
     useUrlQuery<PurchasingResponse>(

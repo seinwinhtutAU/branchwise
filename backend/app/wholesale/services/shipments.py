@@ -72,8 +72,9 @@ def here_now(shipment: Shipment, stop: ShipmentStop, counts: dict[str, int] | No
         link.packages_sent for other in shipment.stops for link in getattr(other, "links_in", []) if link.from_stop_id == stop.id
     )
     available = (
-        stop.packages_after_change
-        if stop.package_change_kind is not None and stop.packages_after_change is not None
+        getattr(stop, "packages_after_change", None)
+        if getattr(stop, "package_change_kind", None) is not None
+        and getattr(stop, "packages_after_change", None) is not None
         else arrived(stop, counts)
     )
     return max(0, available - onward - stop.lost_packages)

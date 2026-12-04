@@ -24,7 +24,42 @@ UNIT_LETTERS: dict[str, WholesaleUnit] = {
 }
 
 _PARSE_RE = re.compile(r"^(.*?)(\d+)\s*([psd])?$", re.IGNORECASE)
-_PROBLEM_RE = re.compile(r"^([A-Za-z ]+?)\s*(\d+)\s*([A-Za-z])?$")
+_COLOR_LETTER = r"A-Za-z\u4e00-\u9fa5\u1000-\u109f\uaa60-\uaa7f"
+_COLOR_NAME_RE = (
+    rf"(?:[{_COLOR_LETTER}(](?:[{_COLOR_LETTER}0-9 /()&'\''.-]*?[{_COLOR_LETTER})])?|[{_COLOR_LETTER}])"
+)
+_PROBLEM_RE = re.compile(rf"^({_COLOR_NAME_RE})\s*(\d+)\s*([A-Za-z])?$")
+_COLOR_NO_DIGITS_RE = re.compile(rf"^[{_COLOR_LETTER} /()&'\''.-]+$")
+_STANDALONE_COLOR_RE = re.compile(rf"^{_COLOR_NAME_RE}$")
+
+
+def validate_color_name(name: str) -> str:
+    """Validate and clean a standalone color name so it stays unambiguous in shorthand like 'black10s'."""
+    cleaned = " ".join(name.strip().split())
+    if not cleaned:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Enter a color name")
+    if len(cleaned) > 100:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Color name must be at most 100 characters")
+    if not _STANDALONE_COLOR_RE.fullmatch(cleaned):
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            f'"{cleaned}" cannot be used as a color name — start and end with letters (no trailing numbers or punctuation).',
+        )
+    return cleaned
+
+BUILTIN_COLOR_SYNONYMS: dict[str, str] = {
+    "grey": "gray",
+}
+
+
+def canonical_color_key(color: str, synonyms: dict[str, str] | None = None) -> str:
+    """Normalize a color name to a canonical lowercase key, folding known synonyms (e.g. grey -> gray)."""
+    normalized = " ".join(color.split()).casefold()
+    if not normalized:
+        return ""
+    if synonyms and normalized in synonyms:
+        return synonyms[normalized]
+    return BUILTIN_COLOR_SYNONYMS.get(normalized, normalized)
 
 
 @dataclass
@@ -77,7 +112,7 @@ def color_qty_problem(text: str) -> str | None:
         if not match:
             if re.fullmatch(r"\d+", part):
                 return f'"{part}" has no color in front of it.'
-            if re.fullmatch(r"[A-Za-z ]+", part):
+            if _COLOR_NO_DIGITS_RE.fullmatch(part):
                 return f'"{part}" has no count after it.'
             return f'"{part}" is not a color, a count and a unit, like black10s.'
 
@@ -98,7 +133,7 @@ def conversion_rates(conversions: dict[str, int] | None) -> dict[str, int]:
     rates = conversions or {"pair": 1, "set": 6, "dozen": 12}
     required = {unit.value for unit in WholesaleUnit}
     if (
-        set(rates) != required
+        set(rates) not in (required, {"pair"})
         or rates.get("pair") != 1
         or any(not isinstance(value, int) or value <= 0 for value in rates.values())
     ):
@@ -109,27 +144,34 @@ def conversion_rates(conversions: dict[str, int] | None) -> dict[str, int]:
     return rates
 
 
+def _unit_rate(rates: dict[str, int], unit: WholesaleUnit) -> int:
+    if unit.value not in rates:
+        raise HTTPException(422, "This pair-based product has no confirmed conversion for sets or dozens. Enter pairs or confirm the product conversion first.")
+    return rates[unit.value]
+
+
 def color_qty_pairs(text: str, row_unit: WholesaleUnit, conversions: dict[str, int] | None = None) -> int:
     """What a colour line comes to in pairs. Every saved colour carries its own letter;
     a colour halfway through being typed falls back to the row's unit so a running total
     still shows something."""
     rates = conversion_rates(conversions)
-    return sum(entry.qty * rates[(entry.unit or row_unit).value] for entry in parse_color_qty(text))
+    return sum(entry.qty * _unit_rate(rates, entry.unit or row_unit) for entry in parse_color_qty(text))
 
 
 def color_qty_pairs_by_color(
     text: str,
     row_unit: WholesaleUnit,
     conversions: dict[str, int] | None = None,
+    synonyms: dict[str, str] | None = None,
 ) -> dict[str, int]:
     """Returns the pair count for each normalized colour in a shorthand value."""
     rates = conversion_rates(conversions)
     pairs: dict[str, int] = {}
     for entry in parse_color_qty(text):
-        color = " ".join(entry.color.split()).casefold()
+        color = canonical_color_key(entry.color, synonyms)
         if not color or entry.qty <= 0:
             continue
-        pairs[color] = pairs.get(color, 0) + entry.qty * rates[(entry.unit or row_unit).value]
+        pairs[color] = pairs.get(color, 0) + entry.qty * _unit_rate(rates, entry.unit or row_unit)
     return pairs
 
 

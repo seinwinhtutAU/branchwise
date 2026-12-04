@@ -182,8 +182,8 @@ def test_the_buy_plan_groups_what_customers_wait_for_by_supplier_with_a_cost(db_
         ),
     )
     costs = {
-        "A1": {"supplier": "Golden", "voucher_no": "V1", "buying_per_set": 18000.0},
-        "B2": {"supplier": "Golden", "voucher_no": "V2", "buying_per_set": 10000.0},
+        "A1": {"supplier": "Golden", "voucher_no": "V1", "buying_per_pair": 18000.0},
+        "B2": {"supplier": "Golden", "voucher_no": "V2", "buying_per_pair": 10000.0},
         "C3": None,
     }
     monkeypatch.setattr("app.wholesale.services.pricing.latest_cost", lambda db, branch_id, code: costs[code])
@@ -191,7 +191,7 @@ def test_the_buy_plan_groups_what_customers_wait_for_by_supplier_with_a_cost(db_
 
     text = tools["get_wholesale_buy_plan"].invoke({})
 
-    assert "## Golden: 2 product(s), 14 sets, about Ks 172,000" in text  # 4 x 18,000 + 10 x 10,000
+    assert "## Golden: 2 product(s), 14 sets, about Ks 1,032,000" in text  # 84 pairs x 18,000 + 60 pairs x 10,000
     assert text.index("B2 slipper") < text.index("A1 sandal")  # the biggest shortage first
     assert "## No supplier on file yet: 1 product(s), 1 sets" in text and "C3 boot: buy 1 sets, no buying price known" in text
     assert sources[-1].route == "suppliers"

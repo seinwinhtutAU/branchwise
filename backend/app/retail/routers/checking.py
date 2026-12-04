@@ -12,7 +12,7 @@ from app.db.session import get_db
 from app.models.user import User
 from app.retail.models.product import Product
 from app.retail.models.stock_level import StockLevel
-from app.retail.routers.common import require_retail_operations
+from app.retail.routers.common import require_retail_operations, safe_content_disposition
 from app.retail.services.branch_health import _check_daily_import_status
 from app.retail.services.data_quality import build_checking_items
 from app.schemas.checking import CheckingItem, CheckingStatusResponse, CheckingVerifyResponse
@@ -124,7 +124,7 @@ def export_checking_csv(
     return Response(
         content=csv_content,
         media_type="text/csv",
-        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        headers={"Content-Disposition": safe_content_disposition(filename, "stock_check.csv")},
     )
 
 

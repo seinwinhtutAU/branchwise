@@ -24,8 +24,32 @@ export const GROUP_LABELS: Record<ProductGroup, string> = {
   other: "Other",
 };
 
+/** Catalog still carries a legacy primary group; custom shared inventory groups map to Other. */
+export function legacyProductGroup(group: string): ProductGroup {
+  return PRODUCT_GROUPS.includes(group.toLocaleLowerCase() as ProductGroup)
+    ? (group.toLocaleLowerCase() as ProductGroup)
+    : "other";
+}
+
+/** Normalize codes at UI boundaries so a legacy alias can never render twice. */
+export function uniqueStockCodes(
+  codes: Iterable<string | null | undefined>,
+): string[] {
+  const seen = new Set<string>();
+  const unique: string[] = [];
+  for (const raw of codes) {
+    const code = raw?.trim().toUpperCase() ?? "";
+    if (!code || seen.has(code)) continue;
+    seen.add(code);
+    unique.push(code);
+  }
+  return unique;
+}
+
 export interface Product {
+  product_id?: string;
   stock_code: string;
+  canonical_stock_code?: string;
   description: string;
   product_group: ProductGroup;
   default_unit: Unit;
@@ -36,4 +60,13 @@ export interface Product {
    *  actually charges or a customer actually pays varies deal to deal. */
   default_selling_price?: number;
   default_buying_price?: number;
+  /** Flexible catalog tags; product_group remains the primary legacy group on transaction lines. */
+  product_groups?: string[];
+  /** Alternate labels or barcodes directly on this catalog row. */
+  stock_aliases?: string[];
+  /** All codes resolving to this identity (own aliases plus linked members). */
+  recognized_stock_codes?: string[];
+  image_url?: string | null;
+  image_urls?: string[];
+  version_id?: number;
 }

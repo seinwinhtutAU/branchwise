@@ -2,7 +2,7 @@ import uuid
 from datetime import datetime
 from typing import TYPE_CHECKING
 
-from sqlalchemy import DateTime, ForeignKey, Index, Numeric, String, func
+from sqlalchemy import DateTime, ForeignKey, Index, Numeric, String, func, text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base
@@ -22,6 +22,13 @@ class StockLevel(Base):
         # the latest/prior snapshot *timestamps* for a branch before joining back to
         # product_id). This one serves those directly.
         Index("ix_stock_levels_branch_id_snapshot_at", "branch_id", "snapshot_at"),
+        Index(
+            "ix_stock_levels_product_snapshot_at",
+            "product_id",
+            "snapshot_at",
+            postgresql_where=text("buying_price IS NOT NULL"),
+            postgresql_include=["buying_price"],
+        ),
         Index("ix_stock_levels_import_batch_id", "import_batch_id"),
     )
 

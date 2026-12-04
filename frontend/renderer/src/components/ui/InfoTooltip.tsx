@@ -14,6 +14,7 @@ import {
   useRole,
 } from "@floating-ui/react";
 import { cn } from "@renderer/lib/utils";
+import { InfoIcon } from "./icons";
 
 /**
  * A short, plain-language explanation beside a KPI or table label. Hover works on
@@ -106,7 +107,7 @@ export function InfoTooltip({
           className,
         )}
       >
-        <span aria-hidden="true">ⓘ</span>
+        <InfoIcon className="h-3.5 w-3.5" aria-hidden="true" />
       </button>
 
       {popup}

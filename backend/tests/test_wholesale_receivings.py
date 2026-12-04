@@ -99,7 +99,7 @@ def test_receiving_crud_packages_costs_and_shipment_figure(
 
     costs = authed_client.put(
         f"/api/wholesale/receivings/{body['receiving_id']}/costs",
-        json=[{"cost_date": "2026-09-12", "stage": "Apex Logistics", "carrier": "Shwe Moe", "kind": "Cargo fee", "amount": 15000, "note": "Paid"}],
+        json=[{"cost_date": "2026-09-12", "stage": "Apex Logistics", "carrier": "Apex Logistics", "kind": "Cargo fee", "amount": 15000, "note": "Paid"}],
     )
     assert costs.status_code == 200
     assert costs.json()["total_cost"] == 15000
@@ -438,3 +438,155 @@ def test_goods_can_be_counted_at_a_stop_in_the_middle_of_the_route(authed_client
     assert counted["counted"] is True and counted["packages_received"] == 4
     # Counting a stop in the middle does not count as reaching a gate.
     assert reread["final_received_packages"] == 5
+
+
+def test_delete_arbitrary_package_and_down_to_zero_packages(
+    authed_client: TestClient, db_session: Session
+) -> None:
+    branch = _make_branch(db_session)
+    _make_user(db_session, UserRole.WHOLESALE, branch.id)
+    shipment_id = _create_shipment(authed_client)
+
+    res = authed_client.post(
+        "/api/wholesale/receivings",
+        json={
+            "shipment_id": shipment_id,
+            "gate": "Gate 1",
+            "received_on": "2026-09-12",
+            "total_packages": 3,
+            "total_quantity_pairs": 18,
+            "total_unit": "set",
+        },
+    )
+    assert res.status_code == 201
+    rcv = res.json()
+    receiving_id = rcv["receiving_id"]
+    pkg1, pkg2, pkg3 = rcv["packages"]
+
+    # Fill opened packages #2 and #3 with items
+    for pkg, code in ((pkg2, "A1001"), (pkg3, "B2002")):
+        upd = authed_client.patch(
+            f"/api/wholesale/receivings/{receiving_id}/packages/{pkg['package_id']}",
+            json={
+                "opened": True,
+                "received_on": "2026-09-12",
+                "items": [
+                    {
+                        "stock_code": code,
+                        "description": f"Shoe {code}",
+                        "product_group": "man",
+                        "color_breakdown": "black1s",
+                        "quantity": 1,
+                        "unit": "set",
+                    }
+                ],
+            },
+        )
+        assert upd.status_code == 200
+
+    # Delete middle opened package (#2) -> remaining packages renumber to #1 and #2
+    del_mid = authed_client.delete(
+        f"/api/wholesale/receivings/{receiving_id}/packages/{pkg2['package_id']}"
+    )
+    assert del_mid.status_code == 200
+    body = del_mid.json()
+    assert body["total_packages"] == 2
+    assert [(p["package_id"], p["package_no"]) for p in body["packages"]] == [
+        (pkg1["package_id"], 1),
+        (pkg3["package_id"], 2),
+    ]
+    assert body["counted_quantity_pairs"] == 6
+
+    # Delete remaining two packages down to 0 packages
+    del_p1 = authed_client.delete(
+        f"/api/wholesale/receivings/{receiving_id}/packages/{pkg1['package_id']}"
+    )
+    assert del_p1.status_code == 200
+    assert del_p1.json()["total_packages"] == 1
+    assert del_p1.json()["packages"][0]["package_no"] == 1
+
+    del_p3 = authed_client.delete(
+        f"/api/wholesale/receivings/{receiving_id}/packages/{pkg3['package_id']}"
+    )
+    assert del_p3.status_code == 200
+    zero_body = del_p3.json()
+    assert zero_body["total_packages"] == 0
+    assert zero_body["packages"] == []
+    assert zero_body["counted_quantity_pairs"] == 0
+
+
+def test_cannot_delete_package_whose_goods_are_already_placed_in_warehouse(
+    authed_client: TestClient, db_session: Session
+) -> None:
+    branch = _make_branch(db_session)
+    _make_user(db_session, UserRole.WHOLESALE, branch.id)
+    voucher = authed_client.post(
+        "/api/wholesale/supplier-vouchers",
+        json={
+            "supplier_name": "Goody Factory",
+            "voucher_date": "2026-08-25",
+            "lines": [
+                {
+                    "stock_code": "A1001",
+                    "description": "Shoe",
+                    "product_group": "man",
+                    "color_breakdown": "black1s",
+                    "unit": "set",
+                    "buying_price": 1000,
+                }
+            ],
+        },
+    ).json()
+    shp_payload = _shipment_payload()
+    shp_payload["voucher_no"] = voucher["voucher_no"]
+    shp_payload["stops"] = [{"key": "gate", "stop_name": "Gate 1", "packages_received": 1, "is_gate": True}]
+    shp_payload["total_packages"] = 1
+    shp_payload["packages_sent_by_cargo"] = 1
+    shipment_id = authed_client.post("/api/wholesale/shipments", json=shp_payload).json()["shipment_id"]
+
+    rcv = authed_client.post(
+        "/api/wholesale/receivings",
+        json={
+            "shipment_id": shipment_id,
+            "gate": "Gate 1",
+            "received_on": "2026-09-12",
+            "total_packages": 1,
+            "total_quantity_pairs": 6,
+            "total_unit": "set",
+        },
+    ).json()
+    pkg_id = rcv["packages"][0]["package_id"]
+    authed_client.patch(
+        f"/api/wholesale/receivings/{rcv['receiving_id']}/packages/{pkg_id}",
+        json={
+            "opened": True,
+            "received_on": "2026-09-12",
+            "items": [
+                {
+                    "stock_code": "A1001",
+                    "description": "Shoe",
+                    "product_group": "man",
+                    "color_breakdown": "black1s",
+                    "quantity": 1,
+                    "unit": "set",
+                }
+            ],
+        },
+    )
+    placed = authed_client.post(
+        "/api/wholesale/stock-transfers",
+        json={
+            "voucher_id": voucher["voucher_id"],
+            "from_location": "Gate 1",
+            "to_location": "Yangon",
+            "moved_on": "2026-09-13",
+            "auto_confirm": True,
+            "lines": [{"stock_code": "A1001", "color_breakdown": "black1s", "unit": "set"}],
+        },
+    )
+    assert placed.status_code == 201
+
+    blocked = authed_client.delete(
+        f"/api/wholesale/receivings/{rcv['receiving_id']}/packages/{pkg_id}"
+    )
+    assert blocked.status_code == 409

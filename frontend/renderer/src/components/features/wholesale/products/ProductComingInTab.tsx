@@ -10,6 +10,7 @@ import {
 } from "../vouchers/supplierVouchers";
 import { type StockTransfer } from "../vouchers/stockTransfersApi";
 import { type Shipment } from "../delivery/shipments";
+import { canonicalStockCode } from "../masterData/masterData";
 
 /** Vouchers that still owe this product, with where each one has got to. */
 export function ProductComingInTab({
@@ -33,13 +34,27 @@ export function ProductComingInTab({
     <div className="overflow-hidden rounded-xl border border-border bg-bg-base shadow-xs">
       <div className="divide-y divide-border/60 text-xs">
         {vouchers.map((v) => {
-          const line = (v.lines ?? []).find(
+          const targetCode = canonicalStockCode(stockCode).toLowerCase();
+          const matchingLines = (v.lines ?? []).filter(
             (l) =>
-              (l.stock_code ?? "").toLowerCase() === stockCode.toLowerCase(),
+              canonicalStockCode(l.stock_code ?? "").toLowerCase() ===
+              targetCode,
           );
+          const line = matchingLines[0];
           if (!line) return null;
-          const received = line.received_quantity_pairs ?? 0;
-          const rem = Math.max(0, line.quantity_pairs - received);
+          const totalOrdered = matchingLines.reduce(
+            (s, l) => s + l.quantity_pairs,
+            0,
+          );
+          const received = matchingLines.reduce(
+            (s, l) => s + (l.received_quantity_pairs ?? 0),
+            0,
+          );
+          const rem = Math.max(0, totalOrdered - received);
+          const combinedBreakdown = matchingLines
+            .map((l) => l.color_breakdown)
+            .filter(Boolean)
+            .join(", ");
           const voucherShipments = shipments.filter(
             (shipment) => shipment.voucher_no === v.voucher_no,
           );
@@ -70,12 +85,12 @@ export function ProductComingInTab({
                 />
                 <span className="text-[11px] tabular-nums text-text-muted">
                   Counted {formatSets(received)} of{" "}
-                  {formatSets(line.quantity_pairs)}
+                  {formatSets(totalOrdered)}
                 </span>
               </div>
               <div>
                 <ChipsWithTotal
-                  breakdown={line.color_breakdown}
+                  breakdown={combinedBreakdown}
                   unit={line.unit}
                   totalPairs={rem}
                   conversions={line.unit_conversions}

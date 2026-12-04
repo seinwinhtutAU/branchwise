@@ -51,18 +51,18 @@ def test_export_carries_the_rows_and_the_csv_zip_matches(authed_client: TestClie
     line = dict(zip(header, row))
     assert line["Stock code"] == "A1"
     assert line["Ordered"] == "3 Sets"
-    assert line["Buying price per set (Ks)"] == 100000
-    assert line["Amount (Ks)"] == 300000
+    assert line["Buying price per pair (MMK)"] == 100000
+    assert line["Amount (MMK)"] == 1800000
 
     header, row = list(workbook["Vouchers"].iter_rows(values_only=True))[:2]
     voucher_row = dict(zip(header, row))
     assert voucher_row["Stage"] == "On the way"
-    assert voucher_row["Left to pay (Ks)"] == 300000
+    assert voucher_row["Left to pay (MMK)"] == 1800000
 
     header, row = list(workbook["Suppliers"].iter_rows(values_only=True))[:2]
     supplier_row = dict(zip(header, row))
     assert supplier_row["Supplier"] == "Factory"
-    assert supplier_row["Left to pay (Ks)"] == 300000
+    assert supplier_row["Left to pay (MMK)"] == 1800000
 
     archive = zipfile.ZipFile(io.BytesIO(authed_client.get("/api/wholesale/export?format=csv").content))
     assert "07 voucher lines.csv" in archive.namelist()
@@ -98,7 +98,7 @@ def test_export_reads_like_the_screens(authed_client: TestClient, db_session: Se
     assert order_row["Status"] == "Waiting for stock"
     assert order_row["Payment"] == "Not paid"
     assert order_row["Ordered"] == "4 Sets"
-    assert order_row["Left to collect (Ks)"] == order_row["Total (Ks)"]
+    assert order_row["Left to collect (MMK)"] == order_row["Total (MMK)"]
 
     header, row = list(workbook["Customers"].iter_rows(values_only=True))[:2]
     customer_row = dict(zip(header, row))

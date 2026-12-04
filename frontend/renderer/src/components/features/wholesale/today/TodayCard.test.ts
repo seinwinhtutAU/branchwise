@@ -8,10 +8,10 @@ function card(total: number, children: React.ReactNode = null): string {
     createElement(TodayCard, {
       tone: "brand",
       icon: null,
-      title: "Deliver",
+      title: "Sell",
       total,
       headline: `${total} orders`,
-      empty: "No orders are ready to deliver.",
+      empty: "No orders are ready to sell.",
       children,
     }),
   );
@@ -20,7 +20,7 @@ function card(total: number, children: React.ReactNode = null): string {
 describe("TodayCard", () => {
   it("shows the empty message when there is nothing to do", () => {
     const html = card(0);
-    expect(html).toContain("No orders are ready to deliver.");
+    expect(html).toContain("No orders are ready to sell.");
     expect(html).toContain("0 orders");
     expect(html).not.toContain("total === 0");
   });
@@ -33,13 +33,13 @@ describe("TodayCard", () => {
         title: "Ko Aung",
         note: "SO-1",
         figure: "3 sets",
-        actionLabel: "Deliver",
+        actionLabel: "Sell",
         onClick: () => undefined,
         onAction: () => undefined,
       }),
     );
     expect(html).toContain("Ko Aung");
-    expect(html).toContain("Deliver");
-    expect(html).not.toContain("No orders are ready to deliver.");
+    expect(html).toContain("Sell");
+    expect(html).not.toContain("No orders are ready to sell.");
   });
 });

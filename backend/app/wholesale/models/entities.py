@@ -111,6 +111,9 @@ class Shipment(Base):
     # The supplier voucher this shipment carries, by its human reference — no FK until
     # Supplier Vouchers exists (phase 3).
     voucher_no: Mapped[str] = mapped_column(String(30), nullable=False)
+    supplier_id: Mapped[str | None] = mapped_column(
+        ForeignKey("wholesale_suppliers.id", ondelete="SET NULL"), nullable=True, index=True
+    )
     supplier_name: Mapped[str] = mapped_column(String(255), nullable=False)
     carrier_name: Mapped[str] = mapped_column("cargo_name", String(255), nullable=False)
     sent_on: Mapped[date] = mapped_column("sent_date", Date, nullable=False)
@@ -242,6 +245,7 @@ class Receiving(Base):
     __table_args__ = (
         UniqueConstraint("branch_id", "receiving_no", name="uq_wholesale_receivings_branch_id_receiving_no"),
         Index("ix_wholesale_receivings_branch_id_received_date", "branch_id", "received_date"),
+        Index("ix_wholesale_receivings_branch_gate_date", "branch_id", "gate", "received_date"),
         Index("ix_wholesale_receivings_shipment_id", "shipment_id"),
         Index("ix_wholesale_receivings_voucher_no", "voucher_no"),
     )
@@ -250,17 +254,20 @@ class Receiving(Base):
     branch_id: Mapped[str | None] = mapped_column(ForeignKey("branches.id"), nullable=True)
     # PREFIX-YYMMDD-NNNN, e.g. RCV-260908-0001 — see app/wholesale/services/references.py.
     receiving_no: Mapped[str] = mapped_column(String(30), nullable=False)
-    # RESTRICT, not CASCADE: a shipment with a receiving against it cannot be deleted
-    # (the router returns 409 before it ever reaches the database, but this is the
-    # backstop) — see app/wholesale/services/shipments_service.py::delete_shipment.
-    shipment_id: Mapped[str] = mapped_column(ForeignKey("wholesale_shipments.id", ondelete="RESTRICT"), nullable=False)
+    # Nullable for standalone gate receivings recorded before knowing which shipment/voucher.
+    shipment_id: Mapped[str | None] = mapped_column(
+        ForeignKey("wholesale_shipments.id", ondelete="SET NULL"), nullable=True
+    )
     # The place on the shipment's route where this was counted.
     stop_id: Mapped[str | None] = mapped_column(
         ForeignKey("wholesale_shipment_stops.id", ondelete="SET NULL"), nullable=True
     )
-    shipment_no: Mapped[str] = mapped_column(String(30), nullable=False)
-    voucher_no: Mapped[str] = mapped_column(String(30), nullable=False)
-    supplier_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    shipment_no: Mapped[str | None] = mapped_column(String(30), nullable=True)
+    voucher_no: Mapped[str | None] = mapped_column(String(30), nullable=True)
+    supplier_id: Mapped[str | None] = mapped_column(
+        ForeignKey("wholesale_suppliers.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    supplier_name: Mapped[str] = mapped_column(String(255), nullable=False, default="", server_default="")
     # The gate this delivery landed at, as its short address.
     gate: Mapped[str] = mapped_column(String(255), nullable=False)
     received_on: Mapped[date] = mapped_column("received_date", Date, nullable=False)
@@ -339,6 +346,10 @@ class ReceivingItem(Base):
         nullable=False,
         default=ProductGroup.MAN,
     )
+    # Kept beside the legacy enum for existing reports.  New workflows use this
+    # shared inventory-group name, which may be any group in the product library.
+    inventory_group: Mapped[str] = mapped_column(String(60), nullable=False, default="", server_default="")
+    inventory_groups: Mapped[list] = mapped_column(JSON, nullable=False, default=list, server_default="[]")
     color_breakdown: Mapped[str] = mapped_column("color_qty", String(1000), nullable=False, default="")
     # Parsed from color_breakdown on every write — a cache of the parse, not a second source of
     # truth, exactly as CustomerOrderLine.colors already works.
@@ -353,6 +364,44 @@ class ReceivingItem(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
 
     package: Mapped["ReceivingPackage"] = relationship(back_populates="items")
+    voucher_allocations: Mapped[list["ReceivingVoucherAllocation"]] = relationship(
+        back_populates="receiving_item", cascade="all, delete-orphan"
+    )
+
+
+class ReceivingVoucherAllocation(Base):
+    """Maps an opened ReceivingItem's counted quantity to a SupplierVoucher (and optionally
+    a specific SupplierVoucherLine) via FIFO auto-matching or manual override."""
+
+    __tablename__ = "wholesale_receiving_voucher_allocations"
+    __table_args__ = (
+        Index("ix_wrva_branch_stock", "branch_id", "stock_code"),
+        Index("ix_wrva_receiving_item", "receiving_item_id"),
+        Index("ix_wrva_voucher", "voucher_id"),
+        Index("ix_wrva_voucher_line", "voucher_line_id"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    branch_id: Mapped[str | None] = mapped_column(ForeignKey("branches.id"), nullable=True)
+    receiving_item_id: Mapped[str] = mapped_column(
+        ForeignKey("wholesale_receiving_items.id", ondelete="CASCADE"), nullable=False
+    )
+    voucher_id: Mapped[str] = mapped_column(
+        ForeignKey("wholesale_supplier_vouchers.id", ondelete="CASCADE"), nullable=False
+    )
+    voucher_line_id: Mapped[str | None] = mapped_column(
+        ForeignKey("wholesale_supplier_voucher_lines.id", ondelete="CASCADE"), nullable=True
+    )
+    stock_code: Mapped[str] = mapped_column(String(100), nullable=False)
+    quantity_pairs: Mapped[int] = mapped_column(Integer, nullable=False)
+    color_breakdown: Mapped[str] = mapped_column(String(1000), nullable=False, default="", server_default="")
+    is_manual: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=false())
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), onupdate=func.now())
+
+    receiving_item: Mapped["ReceivingItem"] = relationship(back_populates="voucher_allocations")
+    voucher: Mapped["SupplierVoucher"] = relationship()
+    voucher_line: Mapped["SupplierVoucherLine | None"] = relationship()
 
 
 class ReceivingCost(Base):
@@ -363,11 +412,17 @@ class ReceivingCost(Base):
     never to one package inside it."""
 
     __tablename__ = "wholesale_receiving_costs"
-    __table_args__ = (Index("ix_wholesale_receiving_costs_receiving_id", "receiving_id"),)
+    __table_args__ = (
+        Index("ix_wholesale_receiving_costs_receiving_id", "receiving_id"),
+        Index("ix_wholesale_receiving_costs_voucher_id", "voucher_id"),
+    )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
-    receiving_id: Mapped[str] = mapped_column(
-        ForeignKey("wholesale_receivings.id", ondelete="CASCADE"), nullable=False
+    voucher_id: Mapped[str | None] = mapped_column(
+        ForeignKey("wholesale_supplier_vouchers.id", ondelete="CASCADE"), nullable=True
+    )
+    receiving_id: Mapped[str | None] = mapped_column(
+        ForeignKey("wholesale_receivings.id", ondelete="CASCADE"), nullable=True
     )
     cost_date: Mapped[date] = mapped_column(Date, nullable=False)
     # Where it was spent — the cargo company, one of the destinations, or the gate.
@@ -384,10 +439,13 @@ class ReceivingCost(Base):
     currency_code: Mapped[str] = mapped_column(String(3), nullable=False, default="MMK")
     original_amount: Mapped[float | None] = mapped_column(Numeric(18, 4), nullable=True)
     exchange_rate: Mapped[float | None] = mapped_column(Numeric(24, 12), nullable=True)
+    image_url: Mapped[str | None] = mapped_column(String(1000), nullable=True)
+    image_urls: Mapped[list] = mapped_column(JSON, nullable=False, default=list, server_default="[]")
     note: Mapped[str] = mapped_column(String(1000), nullable=False, default="")
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
 
-    receiving: Mapped["Receiving"] = relationship(back_populates="costs")
+    receiving: Mapped["Receiving | None"] = relationship(back_populates="costs")
+    voucher: Mapped["SupplierVoucher | None"] = relationship(back_populates="costs")
 
 
 class SupplierVoucher(Base):
@@ -403,6 +461,9 @@ class SupplierVoucher(Base):
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
     branch_id: Mapped[str | None] = mapped_column(ForeignKey("branches.id"), nullable=True)
     voucher_no: Mapped[str] = mapped_column(String(30), nullable=False)
+    supplier_id: Mapped[str | None] = mapped_column(
+        ForeignKey("wholesale_suppliers.id", ondelete="SET NULL"), nullable=True, index=True
+    )
     supplier_name: Mapped[str] = mapped_column(String(255), nullable=False)
     voucher_date: Mapped[date] = mapped_column(Date, nullable=False)
     # Cargo and package count come from the supplier's slip, which arrives after the order is
@@ -411,6 +472,10 @@ class SupplierVoucher(Base):
     carrier_name: Mapped[str] = mapped_column("cargo_name", String(255), nullable=False, default="")
     total_packages: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     receiving_gate: Mapped[str] = mapped_column(String(255), nullable=False, default="", server_default="")
+    # A free-form note for the whole supplier voucher, shown beneath its ordered-item totals.
+    note: Mapped[str] = mapped_column(String(1000), nullable=False, default="", server_default="")
+    # Voucher photos are separate from product catalog photos, in upload order.
+    photo_urls: Mapped[list] = mapped_column(JSON, nullable=False, default=list, server_default="[]")
     # One discount on the whole voucher, as the supplier gives it: a Kyat amount or a percentage
     # of the lines' total. `discount_kind` is "none", "amount", "percent" or "baht"; the Kyat figure is
     # worked out on read (services/money.py), never stored.
@@ -433,6 +498,9 @@ class SupplierVoucher(Base):
     payments: Mapped[list["WholesalePayment"]] = relationship(
         back_populates="voucher", cascade="all, delete-orphan", order_by="WholesalePayment.paid_on"
     )
+    costs: Mapped[list["ReceivingCost"]] = relationship(
+        back_populates="voucher", cascade="all, delete-orphan", order_by="ReceivingCost.created_at"
+    )
 
 
 class SupplierVoucherLine(Base):
@@ -444,11 +512,14 @@ class SupplierVoucherLine(Base):
         ForeignKey("wholesale_supplier_vouchers.id", ondelete="CASCADE"), nullable=False
     )
     stock_code: Mapped[str] = mapped_column(String(100), nullable=False)
+    display_stock_code: Mapped[str] = mapped_column(String(100), nullable=False, default="", server_default="")
     description: Mapped[str] = mapped_column(String(500), nullable=False, default="")
     product_group: Mapped[ProductGroup] = mapped_column(
         Enum(ProductGroup, name="wholesale_product_group", values_callable=lambda enum_cls: [m.value for m in enum_cls]),
         nullable=False,
     )
+    inventory_group: Mapped[str] = mapped_column(String(60), nullable=False, default="", server_default="")
+    inventory_groups: Mapped[list] = mapped_column(JSON, nullable=False, default=list, server_default="[]")
     color_breakdown: Mapped[str] = mapped_column("color_qty", String(1000), nullable=False)
     colors: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
     unit: Mapped[WholesaleUnit] = mapped_column(
@@ -467,6 +538,16 @@ class SupplierVoucherLine(Base):
     currency_code: Mapped[str] = mapped_column(String(3), nullable=False, default="MMK")
     original_buying_price: Mapped[float | None] = mapped_column(Numeric(18, 4), nullable=True)
     exchange_rate: Mapped[float | None] = mapped_column(Numeric(24, 12), nullable=True)
+    customer_id: Mapped[str | None] = mapped_column(
+        ForeignKey("wholesale_customers.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    customer_name: Mapped[str] = mapped_column(String(255), nullable=False, default="", server_default="")
+    selling_price: Mapped[float] = mapped_column(Numeric(14, 2), nullable=False, default=0, server_default="0")
+    selling_currency_code: Mapped[str] = mapped_column(String(3), nullable=False, default="MMK", server_default="MMK")
+    original_selling_price: Mapped[float | None] = mapped_column(Numeric(18, 4), nullable=True)
+    selling_exchange_rate: Mapped[float | None] = mapped_column(Numeric(24, 12), nullable=True)
+    delivered_quantity_pairs: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    color_override: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=false())
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
 
     voucher: Mapped["SupplierVoucher"] = relationship(back_populates="lines")
@@ -484,7 +565,11 @@ class WholesalePayment(Base):
     """
 
     __tablename__ = "wholesale_payments"
-    __table_args__ = (Index("ix_wholesale_payments_voucher_id_paid_on", "voucher_id", "paid_on"),)
+    __table_args__ = (
+        Index("ix_wholesale_payments_voucher_id_paid_on", "voucher_id", "paid_on"),
+        Index("ix_wholesale_payments_order_id", "order_id"),
+        Index("ix_wholesale_payments_branch_id_created_at", "branch_id", "created_at"),
+    )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
     branch_id: Mapped[str | None] = mapped_column(ForeignKey("branches.id"), nullable=True)
@@ -501,6 +586,13 @@ class WholesalePayment(Base):
     # Customer payments may be assigned to delivered pairs. Supplier voucher
     # payments leave this empty because package payment logic does not apply there.
     paid_quantity_pairs: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    direction: Mapped[str] = mapped_column(String(16), nullable=False, default="supplier", server_default="supplier")
+    customer_id: Mapped[str | None] = mapped_column(
+        ForeignKey("wholesale_customers.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    customer_name: Mapped[str] = mapped_column(String(255), nullable=False, default="", server_default="")
+    image_url: Mapped[str | None] = mapped_column(String(1000), nullable=True)
+    image_urls: Mapped[list] = mapped_column(JSON, nullable=False, default=list, server_default="[]")
     note: Mapped[str] = mapped_column(String(1000), nullable=False, default="")
     recorded_by_user_id: Mapped[str] = mapped_column(String(36), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
@@ -516,6 +608,9 @@ class CustomerOrder(Base):
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
     branch_id: Mapped[str | None] = mapped_column(ForeignKey("branches.id"))
     order_no: Mapped[str] = mapped_column(String(30), nullable=False)
+    customer_id: Mapped[str | None] = mapped_column(
+        ForeignKey("wholesale_customers.id", ondelete="SET NULL"), nullable=True, index=True
+    )
     customer_name: Mapped[str] = mapped_column(String(255), nullable=False)
     customer_phone: Mapped[str] = mapped_column(String(100), nullable=False, default="")
     customer_address: Mapped[str] = mapped_column(String(1000), nullable=False, default="")
@@ -541,8 +636,11 @@ class CustomerOrderLine(Base):
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
     order_id: Mapped[str] = mapped_column(ForeignKey("wholesale_customer_orders.id", ondelete="CASCADE"), nullable=False, index=True)
     stock_code: Mapped[str] = mapped_column(String(100), nullable=False)
+    display_stock_code: Mapped[str] = mapped_column(String(100), nullable=False, default="", server_default="")
     description: Mapped[str] = mapped_column(String(500), nullable=False, default="")
     product_group: Mapped[ProductGroup] = mapped_column(Enum(ProductGroup, name="wholesale_product_group", values_callable=lambda e: [m.value for m in e]), nullable=False)
+    inventory_group: Mapped[str] = mapped_column(String(60), nullable=False, default="", server_default="")
+    inventory_groups: Mapped[list] = mapped_column(JSON, nullable=False, default=list, server_default="[]")
     supplier_name: Mapped[str] = mapped_column(String(255), nullable=False, default="")
     color_breakdown: Mapped[str] = mapped_column("color_qty", String(1000), nullable=False)
     colors: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
@@ -608,25 +706,62 @@ class WholesaleStockMovement(Base):
     __table_args__ = (
         Index("ix_wholesale_stock_movements_branch_stock_location", "branch_id", "stock_code", "location"),
         Index("ix_wholesale_stock_movements_order_id", "order_id"),
+        Index("ix_wholesale_stock_movements_voucher_line_id", "voucher_line_id"),
+        Index("ix_wholesale_stock_movements_source_voucher_line_id", "source_voucher_line_id"),
+        Index("ix_wholesale_stock_movements_branch_id_created_at", "branch_id", "created_at"),
+        Index("ix_wholesale_stock_movements_branch_id_moved_on", "branch_id", "moved_on"),
+        Index("ix_wholesale_stock_movements_delivery_batch_id", "delivery_batch_id"),
+        CheckConstraint(
+            "order_id IS NOT NULL OR voucher_line_id IS NOT NULL OR source_voucher_line_id IS NOT NULL",
+            name="ck_wholesale_stock_movements_source",
+        ),
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
     branch_id: Mapped[str | None] = mapped_column(ForeignKey("branches.id"), nullable=True)
-    order_id: Mapped[str] = mapped_column(
-        ForeignKey("wholesale_customer_orders.id", ondelete="RESTRICT"), nullable=False
+    order_id: Mapped[str | None] = mapped_column(
+        ForeignKey("wholesale_customer_orders.id", ondelete="RESTRICT"), nullable=True
     )
+    voucher_line_id: Mapped[str | None] = mapped_column(
+        ForeignKey("wholesale_supplier_voucher_lines.id", ondelete="RESTRICT"), nullable=True
+    )
+    source_voucher_line_id: Mapped[str | None] = mapped_column(
+        ForeignKey("wholesale_supplier_voucher_lines.id", ondelete="SET NULL"), nullable=True
+    )
+    stock_source_type: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="customer_linked", server_default="customer_linked"
+    )
+    delivery_batch_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    packages_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    batch_discount: Mapped[float] = mapped_column(Numeric(14, 2), nullable=False, default=0, server_default="0")
+    batch_paid: Mapped[float] = mapped_column(Numeric(14, 2), nullable=False, default=0, server_default="0")
+    batch_payment_photos: Mapped[list] = mapped_column(JSON, nullable=False, default=list, server_default="[]")
+    customer_name: Mapped[str] = mapped_column(String(255), nullable=False, default="", server_default="")
     stock_code: Mapped[str] = mapped_column(String(100), nullable=False)
     description: Mapped[str] = mapped_column(String(500), nullable=False, default="")
     product_group: Mapped[ProductGroup] = mapped_column(
         Enum(ProductGroup, name="wholesale_product_group", values_callable=lambda e: [m.value for m in e]),
         nullable=False,
     )
+    inventory_group: Mapped[str] = mapped_column(String(60), nullable=False, default="", server_default="")
+    inventory_groups: Mapped[list] = mapped_column(JSON, nullable=False, default=list, server_default="[]")
     color_breakdown: Mapped[str] = mapped_column("color_qty", String(1000), nullable=False)
     colors: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
+    unit: Mapped[WholesaleUnit] = mapped_column(
+        Enum(WholesaleUnit, name="wholesale_unit", values_callable=lambda e: [m.value for m in e]),
+        nullable=False,
+        default=WholesaleUnit.SET,
+        server_default="set",
+    )
     # The source order line's rates at delivery time.  Colour shorthand remains readable
     # even if the product's set size changes after stock leaves the gate.
     unit_conversions: Mapped[dict] = mapped_column(JSON, nullable=False, default=lambda: {"pair": 1, "set": 6, "dozen": 12})
     quantity_pairs: Mapped[int] = mapped_column("qty_pairs", Integer, nullable=False)
+    selling_price: Mapped[float] = mapped_column(Numeric(14, 2), nullable=False, default=0, server_default="0")
+    selling_currency_code: Mapped[str | None] = mapped_column(String(3), nullable=True)
+    original_selling_price: Mapped[float | None] = mapped_column(Numeric(18, 4), nullable=True)
+    selling_exchange_rate: Mapped[float | None] = mapped_column(Numeric(24, 12), nullable=True)
+    color_override: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=false())
     location: Mapped[str] = mapped_column(String(255), nullable=False)
     delivery_address: Mapped[str] = mapped_column(String(1000), nullable=False, default="")
     delivered_on: Mapped[date] = mapped_column("moved_on", Date, nullable=False)
@@ -635,7 +770,24 @@ class WholesaleStockMovement(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
 
     branch: Mapped["Branch | None"] = relationship()
-    order: Mapped["CustomerOrder"] = relationship()
+    order: Mapped["CustomerOrder | None"] = relationship()
+    voucher_line: Mapped["SupplierVoucherLine | None"] = relationship(
+        foreign_keys=[voucher_line_id]
+    )
+    source_voucher_line: Mapped["SupplierVoucherLine | None"] = relationship(
+        foreign_keys=[source_voucher_line_id]
+    )
+
+
+class WholesaleDispatchRequest(Base):
+    """A committed dispatch receipt, scoped to one branch and client request ID."""
+
+    __tablename__ = "wholesale_dispatch_requests"
+
+    branch_id: Mapped[str] = mapped_column(ForeignKey("branches.id"), primary_key=True)
+    request_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    payload_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    result: Mapped[list] = mapped_column(JSON, nullable=False)
 
 
 class StockTransfer(Base):
@@ -663,12 +815,14 @@ class StockTransfer(Base):
     supplier_name: Mapped[str] = mapped_column(String(255), nullable=False, default="")
     from_location: Mapped[str] = mapped_column(String(255), nullable=False)
     to_location: Mapped[str] = mapped_column(String(255), nullable=False)
+    source_kind: Mapped[str] = mapped_column(String(16), nullable=False, default="warehouse", server_default="warehouse")
     moved_on: Mapped[date] = mapped_column(Date, nullable=False)
     # When the destination counted what arrived (the lines then carry the counted amounts).
     counted_on: Mapped[date | None] = mapped_column(Date, nullable=True)
     note: Mapped[str] = mapped_column(String(1000), nullable=False, default="")
     recorded_by_user_id: Mapped[str] = mapped_column(String(36), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), onupdate=func.now())
 
     lines: Mapped[list["StockTransferLine"]] = relationship(
         back_populates="transfer", cascade="all, delete-orphan", order_by="StockTransferLine.stock_code"
@@ -691,6 +845,8 @@ class StockTransferLine(Base):
         Enum(ProductGroup, name="wholesale_product_group", values_callable=lambda e: [m.value for m in e]),
         nullable=False,
     )
+    inventory_group: Mapped[str] = mapped_column(String(60), nullable=False, default="", server_default="")
+    inventory_groups: Mapped[list] = mapped_column(JSON, nullable=False, default=list, server_default="[]")
     color_breakdown: Mapped[str] = mapped_column("color_qty", String(1000), nullable=False)
     unit: Mapped[WholesaleUnit] = mapped_column(
         Enum(WholesaleUnit, name="wholesale_unit", values_callable=lambda e: [m.value for m in e]),
@@ -740,6 +896,8 @@ class AllocationEvent(Base):
         Enum(ProductGroup, name="wholesale_product_group", values_callable=lambda e: [m.value for m in e]),
         nullable=False,
     )
+    inventory_group: Mapped[str] = mapped_column(String(60), nullable=False, default="", server_default="")
+    inventory_groups: Mapped[list] = mapped_column(JSON, nullable=False, default=list, server_default="[]")
     unit: Mapped[WholesaleUnit] = mapped_column(
         Enum(WholesaleUnit, name="wholesale_unit", values_callable=lambda e: [m.value for m in e]),
         nullable=False,

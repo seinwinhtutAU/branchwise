@@ -18,6 +18,8 @@ class UserRole(str, enum.Enum):
     RETAIL_MANAGEMENT = "retail_management"
     WHOLESALE = "wholesale"
     RETAIL = "retail"
+    GROCERY_USER = "grocery_user"
+    GROCERY = "grocery"
 
 
 class User(Base):

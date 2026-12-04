@@ -1,11 +1,18 @@
 from functools import lru_cache
+from pathlib import Path
 
 from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+    # Do not resolve this relative to the terminal's working directory.  Alembic is
+    # often invoked from the repository root while Uvicorn runs from ``backend``;
+    # using a fixed backend/.env keeps both processes on the same database.
+    model_config = SettingsConfigDict(
+        env_file=Path(__file__).resolve().parents[1] / ".env",
+        extra="ignore",
+    )
 
     port: int = 8000
 
@@ -68,6 +75,20 @@ class Settings(BaseSettings):
     r2_secret_access_key: str = ""
     r2_bucket: str = "branchwise"
 
+    # Optional dedicated secret for HMAC-signing media proxy URLs. When blank,
+    # derives from r2_secret_access_key or falls back to a process-local key.
+    media_hmac_secret: str = ""
+
+    # Local uploads directory
+    uploads_dir: str = "uploads"
+
+    @property
+    def uploads_path(self) -> Path:
+        p = Path(self.uploads_dir)
+        if not p.is_absolute():
+            p = Path(__file__).resolve().parent.parent / p
+        return p
+
     # Restrict CORS to known origins (local dev, Electron, and web deployments)
     cors_origins: list[str] = [
         "http://localhost:5173",
@@ -84,11 +105,15 @@ class Settings(BaseSettings):
         # requests with the opaque `null` origin. Keep this explicit so the desktop
         # build can reach the local/remote API without weakening CORS globally.
         "null",
-        "https://branchwise-app2.vercel.app",
         "https://branchwise-demo.vercel.app",
         "https://branchwise-demo-backend-ma74.onrender.com",
         "app://-",
     ]
+
+    # Phase 7: strict enforcement toggles to close legacy client compatibility
+    # once all deployed desktop/mobile clients send expected_version and Idempotency-Key.
+    grocery_require_client_version: bool = False
+    grocery_require_idempotency_key: bool = False
 
 
 @lru_cache

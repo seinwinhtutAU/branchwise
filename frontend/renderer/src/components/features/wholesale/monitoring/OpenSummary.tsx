@@ -98,7 +98,7 @@ export function OpenSummary({
         { label: "Received", value: formatMmk(r.received) },
       ],
       action: {
-        label: "View unpaid orders",
+        label: "View unpaid",
         onClick: () =>
           onOpenDrilldown({ section: "customers", filter: "unpaid" }),
       },

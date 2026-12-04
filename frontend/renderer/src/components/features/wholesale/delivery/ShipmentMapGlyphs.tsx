@@ -24,7 +24,19 @@ export function PinGlyph({ color }: { color: string }): React.JSX.Element {
   );
 }
 
-/** A receiving gate is a warehouse: a low roof over a roll-up door. `door` is what shows
+/** A receiving gate is an archway / checkpoint gate with a top beam and pillars. */
+export function GateGlyph({ color }: { color: string }): React.JSX.Element {
+  return (
+    <g fill="none" stroke={color} strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M-12 -5 H12" />
+      <path d="M-9 -5 V10 M9 -5 V10" />
+      <path d="M-9 0 H9" strokeWidth="1.6" />
+      <path d="M-4 -9 L0 -12 L4 -9" strokeWidth="1.8" />
+    </g>
+  );
+}
+
+/** A warehouse is a pitched-roof building over a roll-up door. `door` is what shows
  *  through it (the colour of the circle behind). */
 export function WarehouseGlyph({
   color,

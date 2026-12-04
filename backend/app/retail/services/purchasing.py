@@ -15,6 +15,7 @@ Translates sales, inventory, and purchase data into actionable purchasing recomm
    - Review / Do Not Reorder: Products with no sales recorded.
 """
 
+from datetime import date
 import math
 from typing import Any
 
@@ -24,6 +25,7 @@ from sqlalchemy.orm import Session
 from app.retail.models.purchase import Purchase, PurchaseLine
 from app.retail.models.sale import Sale, SaleLine
 from app.retail.services.stock import latest_stock_query
+from app.services import response_cache
 from app.services.settings import get_purchasing_buffer_months
 
 
@@ -92,21 +94,22 @@ def get_purchasing_recommendations(
 
     all_product_ids = list(product_stock.keys())
 
-    # 2. Query historical sales performance for these products
+    # 2. Query historical sales performance for these products.
+    # Avoid large SQL `product_id IN (...)` lists (> 50) which cause query planners
+    # to scan `ix_sale_lines_product_id` across all branches instead of driving from `sales`.
     sales_query = (
         db.query(
             SaleLine.product_id,
             func.sum(SaleLine.qty).label("total_qty"),
             func.sum(SaleLine.net_amount).label("total_net_amount"),
-            func.min(Sale.sale_date).label("min_date"),
-            func.max(Sale.sale_date).label("max_date"),
         )
         .join(Sale, SaleLine.sale_id == Sale.id)
-        .filter(SaleLine.product_id.in_(all_product_ids))
         .filter(SaleLine.net_amount > 0)
     )
     if branch_id is not None:
         sales_query = sales_query.filter(Sale.branch_id == branch_id)
+    if len(all_product_ids) <= 50:
+        sales_query = sales_query.filter(SaleLine.product_id.in_(all_product_ids))
 
     sales_agg = sales_query.group_by(SaleLine.product_id).all()
 
@@ -125,7 +128,9 @@ def get_purchasing_recommendations(
     # Map product_id -> sales metrics
     sales_by_product: dict[str, dict[str, float]] = {}
     total_sales_value_all = 0.0
-    for pid, total_qty, total_net, _, _ in sales_agg:
+    for pid, total_qty, total_net in sales_agg:
+        if pid not in product_stock:
+            continue
         qty_val = float(total_qty or 0)
         net_val = float(total_net or 0)
         sales_by_product[pid] = {
@@ -139,15 +144,29 @@ def get_purchasing_recommendations(
         pid for pid, data in product_stock.items() if data["selling_price"] is None or data["selling_price"] <= 0
     ]
     if products_needing_price:
+        latest_price_dates = (
+            db.query(
+                SaleLine.product_id.label("product_id"),
+                func.max(Sale.sale_date).label("max_date"),
+            )
+            .join(Sale, SaleLine.sale_id == Sale.id)
+            .filter(SaleLine.product_id.in_(products_needing_price))
+            .filter(SaleLine.selling_price > 0)
+            .group_by(SaleLine.product_id)
+            .subquery()
+        )
         recent_prices_subquery = (
             db.query(
                 SaleLine.product_id,
                 SaleLine.selling_price,
             )
             .join(Sale, SaleLine.sale_id == Sale.id)
-            .filter(SaleLine.product_id.in_(products_needing_price))
+            .join(
+                latest_price_dates,
+                (SaleLine.product_id == latest_price_dates.c.product_id)
+                & (Sale.sale_date == latest_price_dates.c.max_date),
+            )
             .filter(SaleLine.selling_price > 0)
-            .order_by(SaleLine.product_id, Sale.sale_date.desc())
             .all()
         )
         for pid, s_price in recent_prices_subquery:
@@ -207,14 +226,17 @@ def get_purchasing_recommendations(
             func.max(Purchase.purchase_date).label("last_purchase_date"),
         )
         .join(Purchase, PurchaseLine.purchase_id == Purchase.id)
-        .filter(PurchaseLine.product_id.in_(all_product_ids))
     )
     if branch_id is not None:
         purchase_query = purchase_query.filter(Purchase.branch_id == branch_id)
+    if len(all_product_ids) <= 50:
+        purchase_query = purchase_query.filter(PurchaseLine.product_id.in_(all_product_ids))
 
     purchase_agg = purchase_query.group_by(PurchaseLine.product_id).all()
     purchase_by_product: dict[str, dict[str, Any]] = {}
     for pid, qty, last_dt in purchase_agg:
+        if pid not in product_stock:
+            continue
         purchase_by_product[pid] = {
             "recent_qty": float(qty or 0),
             "last_date": last_dt.isoformat() if last_dt else None,
@@ -381,3 +403,22 @@ def get_purchasing_recommendations(
         },
         "rows": result_rows,
     }
+
+
+def cached_purchasing_recommendations(
+    db: Session,
+    branch_id: str,
+    target_months: float | None = None,
+) -> dict[str, Any]:
+    """Process-cached wrapper keyed by branch, override, day, and import data version."""
+    cache_key = (
+        "purchasing_recommendations",
+        branch_id,
+        target_months,
+        date.today(),
+        response_cache.import_data_version(db, branch_id),
+    )
+    return response_cache.cached(
+        cache_key,
+        lambda: get_purchasing_recommendations(db, branch_id, target_months=target_months),
+    )

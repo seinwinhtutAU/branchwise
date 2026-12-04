@@ -6,6 +6,7 @@ import {
 import { type Receiving } from "@renderer/components/features/wholesale/receiving/receivings";
 import { type SupplierVoucher } from "@renderer/components/features/wholesale/vouchers/supplierVouchers";
 import { colorPairsForText } from "@renderer/components/features/wholesale/inventory/stock";
+import { canonicalStockCode } from "@renderer/components/features/wholesale/masterData/masterData";
 
 export function formatStoredQuantity(quantity: number, unit: Unit): string {
   return formatIn(toPairs(quantity, unit), unit);
@@ -23,13 +24,17 @@ export interface VoucherExpectations {
   colorsByStockCode: Map<string, Map<string, number>>;
 }
 
+function normalizedVoucherKey(stockCode: string): string {
+  return canonicalStockCode(stockCode).trim().toLowerCase();
+}
+
 export function voucherExpectations(
   voucher: SupplierVoucher | undefined,
 ): VoucherExpectations {
   const stockCodes = new Set<string>();
   const colorsByStockCode = new Map<string, Map<string, number>>();
   for (const line of voucher?.lines ?? []) {
-    const code = line.stock_code.trim().toLowerCase();
+    const code = normalizedVoucherKey(line.stock_code);
     if (!code) continue;
     stockCodes.add(code);
     const colors = colorsByStockCode.get(code) ?? new Map<string, number>();
@@ -50,7 +55,7 @@ export function remainingColorPairs(
   receiving: Receiving,
   expected: VoucherExpectations,
 ): Record<string, number> | undefined {
-  const wanted = expected.colorsByStockCode.get(stockCode.trim().toLowerCase());
+  const wanted = expected.colorsByStockCode.get(normalizedVoucherKey(stockCode));
   if (!wanted || wanted.size === 0) return undefined;
   const received = receivedColorPairs(receiving, stockCode);
   return Object.fromEntries(
@@ -65,7 +70,7 @@ export function receivedStockCodeProblem(
   stockCode: string,
   expected: VoucherExpectations,
 ): string | null {
-  const code = stockCode.trim().toLowerCase();
+  const code = normalizedVoucherKey(stockCode);
   if (!code || expected.stockCodes.size === 0) return null;
   return expected.stockCodes.has(code)
     ? null
@@ -77,7 +82,7 @@ export function receivedColorProblem(
   colorQty: string,
   expected: VoucherExpectations,
 ): string | null {
-  const code = stockCode.trim().toLowerCase();
+  const code = normalizedVoucherKey(stockCode);
   const wanted = expected.colorsByStockCode.get(code);
   if (!wanted || wanted.size === 0) return null;
   const actual = Object.keys(colorPairsForText(colorQty, "set"));
@@ -94,11 +99,11 @@ function receivedColorPairs(
   receiving: Receiving,
   stockCode: string,
 ): Map<string, number> {
-  const code = stockCode.trim().toLowerCase();
+  const code = normalizedVoucherKey(stockCode);
   const totals = new Map<string, number>();
   for (const entry of receiving.packages) {
     for (const item of entry.items) {
-      if (item.stock_code.trim().toLowerCase() !== code) continue;
+      if (normalizedVoucherKey(item.stock_code) !== code) continue;
       for (const [color, pairs] of Object.entries(
         colorPairsForText(item.color_breakdown, item.unit),
       )) {
@@ -118,7 +123,7 @@ export function receivedColorQuantityProblem(
   receiving: Receiving,
   expected: VoucherExpectations,
 ): string | null {
-  const code = stockCode.trim().toLowerCase();
+  const code = normalizedVoucherKey(stockCode);
   const wanted = expected.colorsByStockCode.get(code);
   if (!wanted || wanted.size === 0) return null;
   const received = receivedColorPairs(receiving, stockCode);

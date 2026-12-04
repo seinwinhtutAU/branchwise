@@ -1,10 +1,24 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import { QueryClient, useQueries, useQuery } from "@tanstack/react-query";
-import { apiBaseUrl } from "@renderer/lib/auth";
+import { apiBaseUrl, scopeWholesaleUrl } from "@renderer/lib/auth";
 import type { Session } from "@renderer/lib/auth";
+import { createConcurrencyLimiter } from "@renderer/lib/concurrency";
 import { getConnectionStatus } from "@renderer/lib/connection";
 import { useToast } from "@renderer/lib/useToast";
 import { queryEnabled, usePageActive } from "@renderer/lib/pageActive";
+
+export class HttpError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.name = "HttpError";
+    this.status = status;
+  }
+}
+
+function isTransientHttpError(error: unknown): boolean {
+  return error instanceof HttpError && error.status >= 500 && error.status < 600;
+}
 
 /** Shared cache for every React Query request. */
 export const queryClient = new QueryClient({
@@ -13,8 +27,8 @@ export const queryClient = new QueryClient({
       // Writes invalidate queries, so cached data can stay visible between updates.
       staleTime: 24 * 60 * 60 * 1000,
       gcTime: 7 * 24 * 60 * 60 * 1000,
-      // fetch already handles retries for this API.
-      retry: false,
+      // Transport errors are retried by network.ts; retry transient 5xx responses once or twice.
+      retry: (failureCount, error) => failureCount < 2 && isTransientHttpError(error),
     },
   },
 });
@@ -31,13 +45,14 @@ function subscribeToLocalInvalidate(listener: () => void): () => void {
 
 /** Call after a server-side change so visible pages refresh without going blank. */
 export function invalidateEverything(): void {
-  void queryClient.invalidateQueries();
+  void queryClient.invalidateQueries({ refetchType: "active" });
   invalidateListeners.forEach((listener) => listener());
 }
 
-/** Refresh all queries while keeping the current data visible. */
+/** Refresh active queries while keeping the current data visible; inactive ones stay stale until visited. */
 export function refreshEverything(): void {
-  void queryClient.refetchQueries();
+  void queryClient.invalidateQueries({ refetchType: "active" });
+  invalidateListeners.forEach((listener) => listener());
 }
 
 /** Remove cached data when the signed-in account changes. */
@@ -45,15 +60,63 @@ export function clearQueryCache(): void {
   queryClient.clear();
 }
 
-/** Fetch authenticated JSON. Network retries and timeouts come from the fetch wrapper. */
-export async function fetchJson<T>(url: string, session: Session): Promise<T> {
-  const response = await fetch(url, {
-    headers: { Authorization: `Bearer ${session.access_token}` },
+/** Drop prior branch results before mounting the Wholesale workspace for a new branch. */
+export function clearWholesaleQueryCache(): void {
+  queryClient.removeQueries({
+    predicate: ({ queryKey }) => queryKey[0] === "wholesale" ||
+      (queryKey[0] === "fetchJson" && typeof queryKey[1] === "string" && queryKey[1].includes("/api/wholesale/")),
   });
-  if (!response.ok) {
-    throw new Error(`Request failed: ${response.status}`);
+}
+
+const inFlightGetRequests = new Map<string, Promise<unknown>>();
+
+/** Fetch authenticated JSON with in-flight GET deduplication across concurrent callers. */
+export async function fetchJson<T>(
+  url: string,
+  session: Session,
+  signal?: AbortSignal,
+): Promise<T> {
+  if (signal?.aborted) {
+    throw new DOMException("Aborted", "AbortError");
   }
-  return (await response.json()) as T;
+  const resolvedUrl = url.startsWith("/") ? `${apiBaseUrl}${url}` : url;
+  const scopedUrl = scopeWholesaleUrl(resolvedUrl, session);
+  const dedupKey = `${session.user?.id ?? ""}:${scopedUrl}`;
+
+  let shared = inFlightGetRequests.get(dedupKey) as Promise<T> | undefined;
+  if (!shared) {
+    shared = (async () => {
+      const response = await fetch(scopedUrl, {
+        headers: { Authorization: `Bearer ${session.access_token}` },
+      });
+      if (!response.ok) {
+        throw new HttpError(response.status, `Request failed: ${response.status}`);
+      }
+      return (await response.json()) as T;
+    })().finally(() => {
+      inFlightGetRequests.delete(dedupKey);
+    });
+    inFlightGetRequests.set(dedupKey, shared);
+  }
+
+  if (!signal) {
+    return shared;
+  }
+
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(new DOMException("Aborted", "AbortError"));
+    signal.addEventListener("abort", onAbort, { once: true });
+    shared!.then(
+      (val) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(val);
+      },
+      (err) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(err);
+      },
+    );
+  });
 }
 
 /** Show one clear load error unless the offline banner already explains it. */
@@ -83,17 +146,21 @@ interface UrlQueryResult<T> {
 /** Load one URL and share its cached result. A null URL waits until the request is ready. */
 export function useUrlQuery<T>(
   url: string | null,
-  session: Session,
+  session: Session | null,
   label: string,
+  options?: { everyMs?: number; silent?: boolean },
 ): UrlQueryResult<T> {
   // A page kept mounted but hidden does not fetch; shown again, a stale query refetches at once.
   const pageActive = usePageActive();
+  const everyMs = options?.everyMs;
+  const silent = options?.silent ?? false;
   const { data, isFetching, isError, refetch } = useQuery({
     queryKey: urlQueryKey(url),
-    queryFn: () => fetchJson<T>(url as string, session),
-    enabled: queryEnabled(url !== null, pageActive),
+    queryFn: () => fetchJson<T>(url as string, session as Session),
+    enabled: queryEnabled(url !== null && session !== null, pageActive),
+    ...(everyMs ? { staleTime: everyMs, refetchInterval: everyMs } : {}),
   });
-  useLoadErrorToast(isError, label);
+  useLoadErrorToast(!silent && isError && data === undefined, label);
   async function reload(): Promise<void> {
     await refetch();
   }
@@ -126,18 +193,30 @@ export function useUrlQueries<T>(
   urls: string[],
   session: Session | null,
   label: string,
-  /** For figures that change with the clock rather than with an import — see App's
-   *  Business Alerts badge. Omitted, a query keeps the long default staleTime. */
-  refresh?: { everyMs: number },
+  /** Optional polling settings or maxConcurrent fan-out cap across URLs. */
+  options?: { everyMs?: number; silent?: boolean; maxConcurrent?: number },
 ): UrlQueriesResult<T> {
   const showToast = useToast();
   const pageActive = usePageActive();
+  const everyMs = options?.everyMs;
+  const silent = options?.silent ?? false;
+  const maxConcurrent = options?.maxConcurrent;
+  const limiter = useMemo(
+    () =>
+      maxConcurrent && maxConcurrent > 0
+        ? createConcurrencyLimiter(maxConcurrent)
+        : null,
+    [maxConcurrent],
+  );
   const results = useQueries({
     queries: urls.map((url) => ({
       queryKey: urlQueryKey(url),
-      queryFn: () => fetchJson<T>(url, session as Session),
+      queryFn: () =>
+        limiter
+          ? limiter.run(() => fetchJson<T>(url, session as Session))
+          : fetchJson<T>(url, session as Session),
       enabled: queryEnabled(session !== null, pageActive),
-      ...(refresh ? { staleTime: refresh.everyMs, refetchInterval: refresh.everyMs } : {}),
+      ...(everyMs ? { staleTime: everyMs, refetchInterval: everyMs } : {}),
     })),
   });
 
@@ -155,18 +234,28 @@ export function useUrlQueries<T>(
       pendingUrls.push(url);
     } else if (result.isError) {
       failedUrls.push(url);
+      // Only count as a load failure when there is no cached data to show.
+      failedCount += 1;
     }
-    if (result.isError) failedCount += 1;
   }
 
+  // Emit at most one toast per failure episode rather than firing on every failedCount increment.
+  const hasNotifiedError = useRef(false);
   useEffect(() => {
-    if (failedCount === 0 || getConnectionStatus() === "offline") return;
+    if (failedCount === 0) {
+      hasNotifiedError.current = false;
+      return;
+    }
+    if (silent || hasNotifiedError.current || getConnectionStatus() === "offline") return;
+    // Wait until initial in-flight requests settle so the count in the toast is accurate.
+    if (pendingUrls.length > 0) return;
+    hasNotifiedError.current = true;
     showToast(
       "error",
       `Couldn't load ${failedCount} of ${urls.length} for the ${label}`,
     );
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [failedCount]);
+  }, [failedCount, pendingUrls.length, silent]);
 
   async function reload(): Promise<void> {
     await Promise.all(
@@ -213,13 +302,25 @@ function storeDataVersionToken(token: string): void {
   }
 }
 
+export function clearDataVersionToken(): void {
+  try {
+    localStorage.removeItem(VERSION_TOKEN_KEY);
+  } catch {
+    // Ignore storage issues
+  }
+}
+
 /** Refresh cached data when another account imports or reverts data. */
 export function useImportedDataWatch(session: Session | null): void {
   // Compare restored cache data with the last server version after launch.
   const seen = useRef<string | null>(loadDataVersionToken());
+  const sessionRef = useRef(session);
+  sessionRef.current = session;
+  const userId = session?.user.id ?? null;
 
   useEffect(() => {
-    if (!session) {
+    const active = sessionRef.current;
+    if (!active) {
       seen.current = null;
       return;
     }
@@ -227,9 +328,11 @@ export function useImportedDataWatch(session: Session | null): void {
 
     // Local changes already invalidated the cache, so only update the saved version.
     async function check(resyncOnly = false): Promise<void> {
+      const current = sessionRef.current;
+      if (!current) return;
       try {
         const response = await fetch(`${apiBaseUrl}/api/imports/data-version`, {
-          headers: { Authorization: `Bearer ${session!.access_token}` },
+          headers: { Authorization: `Bearer ${current.access_token}` },
         });
         if (!response.ok || cancelled) return;
         const { version } = (await response.json()) as { version: string };
@@ -267,5 +370,5 @@ export function useImportedDataWatch(session: Session | null): void {
       unsubscribe();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [session?.access_token]);
+  }, [userId, Boolean(session)]);
 }
