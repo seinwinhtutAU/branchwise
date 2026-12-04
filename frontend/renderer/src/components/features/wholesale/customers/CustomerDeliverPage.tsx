@@ -49,6 +49,7 @@ import {
 import {
   formatSets,
   pricedAmount,
+  type UnitConversions,
 } from "@renderer/components/features/wholesale/shared/units";
 import { ColorQuantityChips } from "@renderer/components/features/wholesale/shared/ColorQuantityChips";
 import {
@@ -206,7 +207,7 @@ function getWarehouseColorsForStockAtLocation(
     if (whPairs <= 0) continue;
     const rawColors =
       loc.warehouse_colors !== undefined ? loc.warehouse_colors : loc.colors;
-    const parsed = colorPairsForText(rawColors);
+    const parsed = colorPairsForText(rawColors, "set");
     for (const [c, q] of Object.entries(parsed)) {
       if (q > 0) sum[c] = (sum[c] ?? 0) + q;
     }
@@ -296,7 +297,7 @@ function addColorToBreakdown(
   color: string,
   fillPairs: number,
   unit: "pair" | "set" | "dozen",
-  conversions?: { pair?: number; set?: number; dozen?: number },
+  conversions?: UnitConversions,
 ): string {
   const existing = colorPairsForText(currentText, unit, conversions);
   const next: Record<string, number> = { ...existing };
@@ -335,7 +336,7 @@ function ClickableWarehouseChips({
   colorPairs: Record<string, number>;
   currentBreakdown: string;
   unit: "pair" | "set" | "dozen";
-  conversions?: { pair?: number; set?: number; dozen?: number };
+  conversions?: UnitConversions;
   onPick: (nextBreakdown: string) => void;
 }): React.JSX.Element {
   const entries = Object.entries(colorPairs).filter(([, q]) => q > 0);
@@ -417,7 +418,7 @@ export function CustomerDeliverPage({
   const [batchWarehouse, setBatchWarehouse] = useState("");
   const [deliveredOn, setDeliveredOn] = useState(todayIso());
   const [deliveryAddress, setDeliveryAddress] = useState("");
-  const [paymentMethod, setPaymentMethod] = useState("Cash");
+  const [paymentMethod] = useState("Cash");
   const [note, setNote] = useState("");
 
   // Search bar state
@@ -634,19 +635,8 @@ export function CustomerDeliverPage({
   );
 
   const companyStockPool = useMemo(
-    () =>
-      buildCompanyStockPool(
-        allVouchers,
-        warehouseStockByCode,
-        warehouseStockColorPool,
-        deliveredColorsByLineId,
-      ),
-    [
-      allVouchers,
-      warehouseStockByCode,
-      warehouseStockColorPool,
-      deliveredColorsByLineId,
-    ],
+    () => buildCompanyStockPool(allVouchers),
+    [allVouchers],
   );
 
   const customerIdByNormName = useMemo(() => {
@@ -708,9 +698,9 @@ export function CustomerDeliverPage({
   }, [allVouchers, customerName, orderDate, includeOtherDates]);
 
   const headerStatus = useMemo((): OrderStatus => {
-    if (customerOrders.length === 0) return "ordered";
+    if (customerOrders.length === 0) return "waiting_for_stock";
     if (customerOrders.every((o) => o.order_status === "fulfilled")) {
-      return "delivered";
+      return "fulfilled";
     }
     const anyDelivered = customerOrders.some(
       (o) =>
@@ -722,10 +712,10 @@ export function CustomerDeliverPage({
       customerOverview.totalNeedsPairs > 0 &&
       customerOverview.readyToDeliverPairs >= customerOverview.totalNeedsPairs
     ) {
-      return "ready";
+      return "ready_to_deliver";
     }
     if (customerOverview.readyToDeliverPairs > 0) return "partly_ready";
-    return "ordered";
+    return "waiting_for_stock";
   }, [customerOrders, customerOverview]);
 
   const companyStockProducts = useMemo(() => {
@@ -763,19 +753,31 @@ export function CustomerDeliverPage({
     const readyIds = pendingLines
       .filter((e) => {
         const line = e.line;
+        const remTotal = Math.max(
+          0,
+          line.quantity_pairs -
+            (line.delivered_quantity_pairs ?? 0) -
+            (line.lost_quantity_pairs ?? 0),
+        );
         const remColors = remainingLineColorPairs(
           line,
           deliveredColorsByLineId.get(line.voucher_line_id),
         );
         const codeKey = canonicalStockCode(line.stock_code).toLowerCase();
+        const whTotal = warehouseStockByCode.get(codeKey) ?? 0;
         const whColors = warehouseStockColorPool.get(codeKey) ?? {};
-        return matchReadyPairsByColor(remColors, whColors) > 0;
+        return matchReadyPairsByColor(remTotal, remColors, whTotal, whColors) > 0;
       })
       .map((e) => e.line.voucher_line_id);
     if (readyIds.length > 0) {
       setAddedCustomerLineIds(readyIds);
     }
-  }, [pendingLines, deliveredColorsByLineId, warehouseStockColorPool]);
+  }, [
+    pendingLines,
+    deliveredColorsByLineId,
+    warehouseStockByCode,
+    warehouseStockColorPool,
+  ]);
 
   const getRowLocation = useCallback(
     (lineId: string): string => lineLocations[lineId] ?? batchWarehouse ?? "",
@@ -2208,7 +2210,6 @@ export function CustomerDeliverPage({
                           const line = entry.line;
                           const lineId = line.voucher_line_id;
                           const wh = getRowLocation(lineId).trim();
-                          const setSize = line.unit_conversions?.set ?? 6;
                           const selfEnteredText = breakdowns[lineId] ?? "";
                           const enteredPairs = selfEnteredText.trim()
                             ? colorQtyPairs(

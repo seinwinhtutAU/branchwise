@@ -63,7 +63,6 @@ import {
 import { QuickEditProductModal } from "../products/QuickEditProductModal";
 import { PresetColorPicker } from "../orders/PresetColorPicker";
 import { PopupCell } from "../receiving/PopupCell";
-import { VoucherPhotosButton } from "./VoucherPhotosButton";
 import { type ProductSortOrder, sortVoucherLines } from "./productSort";
 import { formatBaht, lineBahtTotal, voucherBaht } from "../shared/baht";
 import { isForeignCurrency, previewKyatAmount } from "../shared/currency";

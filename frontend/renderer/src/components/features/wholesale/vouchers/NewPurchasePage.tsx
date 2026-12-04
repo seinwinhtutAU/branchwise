@@ -50,7 +50,6 @@ import {
   voucherLineToDraft,
 } from "./voucherOrderUtils";
 import { VoucherLinesTable } from "./VoucherLinesTable";
-import { VoucherPhotosButton } from "./VoucherPhotosButton";
 import { ProductPhotoViewerModal } from "../shared/ProductPhotoViewerModal";
 import {
   SUPPLIER_VOUCHERS_URL,

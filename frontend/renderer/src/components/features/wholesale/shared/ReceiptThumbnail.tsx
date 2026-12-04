@@ -50,7 +50,7 @@ export function ReceiptThumbnail({
   onImagesChange,
   onUploadFile,
   onDeleteImage,
-  onSetCoverImage,
+  onSetCoverImage: _onSetCoverImage,
   readOnly = false,
   size = "sm",
   className,

@@ -112,7 +112,7 @@ import { FilterBar } from "@renderer/components/features/wholesale/shared/direct
 
 export const ALL_CUSTOMERS_KEY = "__ALL_CUSTOMERS__";
 
-interface CustomerListItem {
+export interface CustomerListItem {
   id?: string;
   name: string;
   phone: string;
