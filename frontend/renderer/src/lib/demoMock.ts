@@ -182,8 +182,49 @@ export function setupDemoMock(): void {
       return json(DEMO_SETTINGS);
     }
 
-    if (path.includes("/api/imports/data-version") || path.includes("/api/wholesale/data-version")) {
+    if (
+      path.includes("/api/imports/data-version") ||
+      path.includes("/api/wholesale/data-version") ||
+      path.includes("/api/wholesale/monitoring/data-version")
+    ) {
       return json({ version: 1 });
+    }
+
+    if (path.includes("/api/grocery/overview")) {
+      return json({
+        total_products: 0,
+        total_stock_value: 0,
+        total_boxes: 0,
+        total_pieces: 0,
+        total_debt: 0,
+        gross_profit_today: 0,
+        total_expenses_today: 0,
+        total_profit_today: 0,
+      });
+    }
+
+    if (path.includes("/api/wholesale/monitoring/summary")) {
+      return json({
+        physical_stock_sets: 420,
+        available_sets: 310,
+        committed_sets: 110,
+        incoming_stock_sets: 185,
+        supplier_sets: 90,
+        transit_sets: 95,
+        backlog_sets: 24,
+        money_received: 88400000,
+        unpaid_by_customers: 15400000,
+        to_pay_suppliers: 12200000,
+        inventory_value: 64500000,
+        pipeline: [],
+        locations: [
+          { name: "Downtown Gate", sets: 240, color: "#0D9488" },
+          { name: "Market Street Gate", sets: 180, color: "#5252E8" },
+        ],
+        fulfillment: { total_orders: 42, delivered: 34, pending_shipment: 8 },
+        revenue_this_period: 103800000,
+        factories: [],
+      });
     }
 
     if (path.includes("/api/grocery/meta")) {
@@ -470,10 +511,18 @@ export function setupDemoMock(): void {
       path.includes("/api/wholesale/receivings") ||
       path.includes("/api/wholesale/shipments") ||
       path.includes("/api/wholesale/vouchers") ||
+      path.includes("/api/wholesale/supplier-vouchers") ||
       path.includes("/api/wholesale/stock") ||
       path.includes("/api/wholesale/transfers") ||
-      path.includes("/api/wholesale/customer-deliveries") ||
-      path.includes("/api/wholesale/customer-payments") ||
+      path.includes("/api/wholesale/stock-transfers") ||
+      path.includes("/api/wholesale/customers/deliveries") ||
+      path.includes("/api/wholesale/customers/payments") ||
+      path.includes("/api/wholesale/finance/customers") ||
+      path.includes("/api/wholesale/warehouse-selling/catalog") ||
+      path.includes("/api/wholesale/product-groups") ||
+      path.includes("/api/wholesale/colors") ||
+      path.includes("/api/wholesale/destinations") ||
+      path.includes("/api/wholesale/receiving-gates") ||
       path.includes("/api/wholesale/write-offs")
     ) {
       return json([]);
