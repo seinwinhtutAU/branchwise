@@ -933,7 +933,6 @@ export function NewPurchasePage({
         isOpen={photosModalOpen}
         onClose={() => setPhotosModalOpen(false)}
         stockCode="New Voucher"
-        description="Voucher photos · Supplier slips & customer references"
         photos={[...stagedPhotos].reverse().map((p, i) => ({
           id: p.previewUrl,
           url: p.previewUrl,

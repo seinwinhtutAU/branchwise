@@ -229,11 +229,6 @@ export function CustomerPaymentsList({
         isOpen={Boolean(viewerPayment)}
         onClose={() => setViewerPayment(null)}
         stockCode={customerName || "Payment"}
-        description={
-          viewerPayment
-            ? `Payment photos · ${formatDate(viewerPayment.paidOn)}`
-            : "Payment photos"
-        }
         initialIndex={0}
         photos={(viewerPayment ? paymentPhotoList(viewerPayment) : []).map(
           (url, idx) => ({

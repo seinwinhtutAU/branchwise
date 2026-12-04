@@ -342,7 +342,7 @@ export function ReceiptThumbnail({
             }}
           >
             <div
-              className="relative flex flex-col max-h-[92vh] max-w-[92vw] sm:max-w-3xl w-full overflow-hidden rounded-2xl bg-bg-base border border-border shadow-2xl"
+              className="relative flex flex-col h-[92vh] max-h-[94vh] max-w-[96vw] sm:max-w-6xl w-full overflow-hidden rounded-2xl bg-bg-base border border-border shadow-2xl"
               onClick={(e) => e.stopPropagation()}
               onDragOver={(e) => {
                 if (readOnly) return;
@@ -468,7 +468,7 @@ export function ReceiptThumbnail({
               </div>
 
               {/* Modal Body */}
-              <div className="relative flex flex-1 flex-col items-center justify-center p-6 min-h-[340px] bg-bg-base/50 overflow-hidden">
+              <div className="relative flex flex-1 min-h-0 flex-col items-center justify-center p-3 sm:p-5 bg-bg-base/50 overflow-hidden">
                 {/* Drag overlay */}
                 {isDragging && !readOnly && (
                   <div className="absolute inset-0 z-30 flex flex-col items-center justify-center bg-brand/10 border-2 border-dashed border-brand backdrop-blur-xs">
@@ -522,8 +522,8 @@ export function ReceiptThumbnail({
                   </div>
                 ) : currentUrls.length > 0 ? (
                   /* Gallery View with left/right navigation */
-                  <div className="relative flex flex-col items-center justify-center w-full">
-                    <div className="relative flex items-center justify-center w-full max-h-[55vh]">
+                  <div className="relative flex flex-1 min-h-0 flex-col items-center justify-center w-full">
+                    <div className="relative flex flex-1 min-h-0 items-center justify-center w-full">
                       {currentUrls.length > 1 && (
                         <button
                           type="button"
@@ -542,7 +542,7 @@ export function ReceiptThumbnail({
                       <img
                         src={activePhotoUrl!}
                         alt={`${label} slip ${currentIndex + 1}`}
-                        className="max-h-[52vh] max-w-full object-contain rounded-xl shadow-md border border-border/80"
+                        className="max-h-full max-w-full object-contain rounded-xl shadow-md border border-border/80"
                       />
 
                       {currentUrls.length > 1 && (
@@ -559,17 +559,11 @@ export function ReceiptThumbnail({
                           <ChevronRightIcon className="h-6 w-6" />
                         </button>
                       )}
-
-                      {currentIndex === 0 && (
-                        <div className="absolute top-2 left-2 rounded-md bg-brand/90 px-2 py-0.5 text-[11px] font-bold text-white shadow-xs backdrop-blur-xs">
-                          Primary Slip
-                        </div>
-                      )}
                     </div>
 
                     {/* Thumbnail strip below */}
                     {currentUrls.length > 1 && (
-                      <div className="flex items-center gap-2 mt-4 px-2 py-1 max-w-full overflow-x-auto">
+                      <div className="flex shrink-0 items-center gap-2 mt-3 px-2 py-1 max-w-full overflow-x-auto">
                         {currentUrls.map((url, i) => {
                           const thumbUrl = getProductImageUrl(url);
                           const isActive = i === currentIndex;
@@ -590,11 +584,6 @@ export function ReceiptThumbnail({
                                 alt={`Thumb ${i + 1}`}
                                 className="h-full w-full object-cover"
                               />
-                              {i === 0 && (
-                                <span className="absolute bottom-0 inset-x-0 bg-brand/90 text-white text-[8px] font-bold text-center leading-tight">
-                                  PRIMARY
-                                </span>
-                              )}
                             </button>
                           );
                         })}

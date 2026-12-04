@@ -2,7 +2,6 @@ import React, { useState } from "react";
 import { cn } from "@renderer/lib/utils";
 import { ChevronRightIcon } from "@renderer/components/ui/icons";
 import {
-  formatDate,
   formatKyat,
   groupByDateDescending,
 } from "@renderer/components/features/wholesale/shared/shared";
@@ -164,11 +163,6 @@ export function SupplierHistoryList({
           viewerEntry
             ? `${viewerEntry.voucherNo} · ${viewerEntry.type}`
             : "Slip"
-        }
-        description={
-          viewerEntry
-            ? `${viewerEntry.details} · ${formatDate(viewerEntry.date)}`
-            : "Slip photos"
         }
         initialIndex={0}
         photos={(viewerEntry ? entryPhotoList(viewerEntry) : []).map(

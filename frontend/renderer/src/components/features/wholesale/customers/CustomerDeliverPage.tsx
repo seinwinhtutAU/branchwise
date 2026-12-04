@@ -3474,7 +3474,6 @@ export function CustomerDeliverPage({
         isOpen={photoViewerIndex !== null}
         onClose={() => setPhotoViewerIndex(null)}
         stockCode={customerName}
-        description="Payment photos"
         initialIndex={photoViewerIndex ?? 0}
         photos={[
           ...savedPaymentPhotos.map((url, idx) => ({

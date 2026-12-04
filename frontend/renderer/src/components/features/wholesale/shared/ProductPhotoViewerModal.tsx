@@ -103,6 +103,7 @@ export function ProductPhotoViewerModal({
 
   // Compute unified display photos
   const isControlled = Boolean(photos !== undefined);
+  const canSetCover = Boolean(onSetCoverPhoto) || (!isControlled && Boolean(stockCode));
 
   const directUrls: string[] = useMemo(() => {
     if (isControlled) return [];
@@ -317,7 +318,7 @@ export function ProductPhotoViewerModal({
       }}
     >
       <div
-        className="relative flex flex-col max-h-[92vh] max-w-[92vw] sm:max-w-3xl w-full overflow-hidden rounded-2xl bg-bg-base border border-border shadow-2xl"
+        className="relative flex flex-col h-[92vh] max-h-[94vh] max-w-[96vw] sm:max-w-6xl w-full overflow-hidden rounded-2xl bg-bg-base border border-border shadow-2xl"
         onClick={(e) => e.stopPropagation()}
         onDragOver={(e) => {
           e.preventDefault();
@@ -386,7 +387,7 @@ export function ProductPhotoViewerModal({
               Add photo
             </Button>
 
-            {displayPhotos.length > 1 && currentIndex !== 0 && (
+            {canSetCover && displayPhotos.length > 1 && currentIndex !== 0 && (
               <Button
                 size="sm"
                 variant="secondary"
@@ -427,7 +428,7 @@ export function ProductPhotoViewerModal({
         </div>
 
         {/* Modal Body */}
-        <div className="relative flex flex-1 flex-col items-center justify-center p-6 min-h-[340px] bg-bg-base/50 overflow-hidden">
+        <div className="relative flex flex-1 min-h-0 flex-col items-center justify-center p-3 sm:p-5 bg-bg-base/50 overflow-hidden">
           {/* Drag overlay */}
           {isDragging && (
             <div className="absolute inset-0 z-30 flex flex-col items-center justify-center bg-brand/10 border-2 border-dashed border-brand backdrop-blur-xs">
@@ -481,8 +482,8 @@ export function ProductPhotoViewerModal({
             </div>
           ) : displayPhotos.length > 0 && currentPhoto ? (
             /* Gallery View with left/right navigation */
-            <div className="relative flex flex-col items-center justify-center w-full">
-              <div className="relative flex items-center justify-center w-full max-h-[55vh]">
+            <div className="relative flex flex-1 min-h-0 flex-col items-center justify-center w-full">
+              <div className="relative flex flex-1 min-h-0 items-center justify-center w-full">
                 {/* Left Arrow */}
                 {displayPhotos.length > 1 && (
                   <button
@@ -503,7 +504,7 @@ export function ProductPhotoViewerModal({
                 <img
                   src={currentPhoto.url}
                   alt={`${stockCode || "Product"} photo ${currentIndex + 1}`}
-                  className="max-h-[52vh] max-w-full object-contain rounded-xl shadow-md border border-border/80"
+                  className="max-h-full max-w-full object-contain rounded-xl shadow-md border border-border/80"
                 />
 
                 {/* Right Arrow */}
@@ -521,30 +522,11 @@ export function ProductPhotoViewerModal({
                     <ChevronRightIcon className="h-6 w-6" />
                   </button>
                 )}
-
-                {/* Cover badge / Set Cover button overlay */}
-                {currentIndex === 0 ? (
-                  <div className="absolute top-3.5 left-3.5 inline-flex items-center gap-1.5 rounded-full bg-slate-900/90 border border-white/20 px-3 py-1.5 text-xs font-bold text-white shadow-xl backdrop-blur-md z-20">
-                    <SparklesIcon className="h-3.5 w-3.5 text-amber-400 fill-amber-400" />
-                    <span className="tracking-wide">Primary Cover</span>
-                  </div>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => void handleSetCover()}
-                    disabled={isActionLoading}
-                    className="absolute top-3.5 left-3.5 inline-flex items-center gap-1.5 rounded-full bg-slate-900/85 hover:bg-brand text-white border border-white/25 px-3 py-1.5 text-xs font-semibold shadow-xl backdrop-blur-md transition-all hover:scale-105 active:scale-95 cursor-pointer z-20 group"
-                    title="Set this photo as the primary cover"
-                  >
-                    <SparklesIcon className="h-3.5 w-3.5 text-amber-300 group-hover:text-white" />
-                    <span>Set as cover</span>
-                  </button>
-                )}
               </div>
 
               {/* Thumbnail strip below */}
               {displayPhotos.length > 1 && (
-                <div className="flex items-center gap-2 mt-4 px-2 py-1 max-w-full overflow-x-auto">
+                <div className="flex shrink-0 items-center gap-2 mt-3 px-2 py-1 max-w-full overflow-x-auto">
                   {displayPhotos.map((photo, i) => {
                     const isActive = i === currentIndex;
                     return (
@@ -564,7 +546,7 @@ export function ProductPhotoViewerModal({
                           alt={`Thumb ${i + 1}`}
                           className="h-full w-full object-cover"
                         />
-                        {i === 0 && (
+                        {canSetCover && i === 0 && (
                           <span className="absolute bottom-0 inset-x-0 bg-slate-900/95 py-0.5 text-amber-300 text-[9px] font-black tracking-widest text-center uppercase shadow-xs">
                             COVER
                           </span>

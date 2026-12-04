@@ -1670,7 +1670,6 @@ export function PurchasePage({
         isOpen={photosModalOpen}
         onClose={() => setPhotosModalOpen(false)}
         stockCode={liveVoucher.voucher_no}
-        description="Voucher photos · Supplier slips & customer references"
         photos={[...(liveVoucher.photo_urls ?? [])].reverse().map((raw, i) => ({
           id: `${raw}-${i}`,
           url: getProductImageUrl(raw) ?? raw,

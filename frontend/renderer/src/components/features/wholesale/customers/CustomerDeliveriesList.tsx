@@ -386,11 +386,6 @@ export function CustomerDeliveriesList({
         isOpen={Boolean(viewerGroup)}
         onClose={() => setViewerGroup(null)}
         stockCode={viewerGroup ? saleNoForGroup(viewerGroup) : ""}
-        description={
-          viewerGroup
-            ? `Payment photos · ${formatDate(viewerGroup.deliveredOn)}`
-            : "Payment photos"
-        }
         initialIndex={0}
         photos={(viewerGroup?.paymentPhotos ?? []).map((url, idx) => ({
           id: `photo-${idx}`,
