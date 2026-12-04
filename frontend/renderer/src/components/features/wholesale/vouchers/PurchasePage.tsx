@@ -99,7 +99,6 @@ import { PlaceInput } from "../shared/PlaceInput";
 import { useRecentPlaceRoles } from "../masterData/masterData";
 import {
   deleteVoucherPhoto,
-  setVoucherCoverPhoto,
   updateVoucherReceivingGate,
   uploadVoucherPhoto,
 } from "./supplierVouchersApi";
@@ -1674,7 +1673,6 @@ export function PurchasePage({
           id: `${raw}-${i}`,
           url: getProductImageUrl(raw) ?? raw,
           rawUrl: raw,
-          isCover: i === 0,
         }))}
         onAddPhotos={async (files) => {
           let latest: SupplierVoucherWire | null = null;
@@ -1692,19 +1690,6 @@ export function PurchasePage({
         onDeletePhoto={async (_idx, photo) => {
           if (!photo.rawUrl) return;
           const updated = await deleteVoucherPhoto(
-            session,
-            liveVoucher.voucher_id,
-            photo.rawUrl,
-          );
-          const detailKey = voucherId
-            ? [...WHOLESALE_QUERY_KEYS.vouchers, "detail", voucherId]
-            : [...WHOLESALE_QUERY_KEYS.vouchers, "lookup", voucherNo ?? ""];
-          queryClient.setQueryData<SupplierVoucher[]>(detailKey, [updated]);
-          await invalidateWholesaleVouchers(queryClient);
-        }}
-        onSetCoverPhoto={async (_idx, photo) => {
-          if (!photo.rawUrl) return;
-          const updated = await setVoucherCoverPhoto(
             session,
             liveVoucher.voucher_id,
             photo.rawUrl,

@@ -13,6 +13,7 @@ import {
 import { Button } from "@renderer/components/ui/Button";
 import { ConfirmDialog } from "@renderer/components/ui/ConfirmDialog";
 import { ToastContext, type ShowToast } from "@renderer/lib/useToast";
+import { ImageZoomControls, useImageZoom } from "./useImageZoom";
 import { getProductImageUrl } from "../masterData/masterDataApi";
 import {
   deleteProductImageForCode,
@@ -80,6 +81,19 @@ export function ProductPhotoViewerModal({
   // Staged files for direct API mode
   const [stagedFiles, setStagedFiles] = useState<File[]>([]);
   const [stagedPreviews, setStagedPreviews] = useState<string[]>([]);
+  const {
+    zoom,
+    pan,
+    isPanning,
+    zoomIn,
+    zoomOut,
+    resetZoom,
+    toggleDoubleClickZoom,
+    handleWheel,
+    handleMouseDown,
+    handleMouseMove,
+    handleMouseUp,
+  } = useImageZoom(isOpen, currentIndex);
 
   // Reset index when opening or initialIndex changes
   useEffect(() => {
@@ -288,6 +302,12 @@ export function ProductPhotoViewerModal({
             prev < displayPhotos.length - 1 ? prev + 1 : 0,
           );
         }
+      } else if (event.key === "+" || event.key === "=") {
+        zoomIn();
+      } else if (event.key === "-") {
+        zoomOut();
+      } else if (event.key === "0") {
+        resetZoom();
       }
     }
 
@@ -304,6 +324,9 @@ export function ProductPhotoViewerModal({
     clearStaged,
     displayPhotos.length,
     onClose,
+    zoomIn,
+    zoomOut,
+    resetZoom,
   ]);
 
   if (!isOpen) return null;
@@ -318,7 +341,7 @@ export function ProductPhotoViewerModal({
       }}
     >
       <div
-        className="relative flex flex-col h-[92vh] max-h-[94vh] max-w-[96vw] sm:max-w-6xl w-full overflow-hidden rounded-2xl bg-bg-base border border-border shadow-2xl"
+        className="relative flex flex-col max-h-[85vh] max-w-[92vw] sm:max-w-4xl w-full overflow-hidden rounded-2xl bg-bg-base border border-border shadow-2xl"
         onClick={(e) => e.stopPropagation()}
         onDragOver={(e) => {
           e.preventDefault();
@@ -428,7 +451,7 @@ export function ProductPhotoViewerModal({
         </div>
 
         {/* Modal Body */}
-        <div className="relative flex flex-1 min-h-0 flex-col items-center justify-center p-3 sm:p-5 bg-bg-base/50 overflow-hidden">
+        <div className="relative flex flex-1 min-h-[340px] flex-col items-center justify-center p-4 sm:p-5 bg-bg-base/50 overflow-hidden">
           {/* Drag overlay */}
           {isDragging && (
             <div className="absolute inset-0 z-30 flex flex-col items-center justify-center bg-brand/10 border-2 border-dashed border-brand backdrop-blur-xs">
@@ -481,9 +504,19 @@ export function ProductPhotoViewerModal({
               </div>
             </div>
           ) : displayPhotos.length > 0 && currentPhoto ? (
-            /* Gallery View with left/right navigation */
-            <div className="relative flex flex-1 min-h-0 flex-col items-center justify-center w-full">
-              <div className="relative flex flex-1 min-h-0 items-center justify-center w-full">
+            /* Gallery View with left/right navigation + zoom/pan */
+            <div className="relative flex flex-col items-center justify-center w-full">
+              <div
+                onWheel={handleWheel}
+                onMouseDown={handleMouseDown}
+                onMouseMove={handleMouseMove}
+                onMouseUp={handleMouseUp}
+                onMouseLeave={handleMouseUp}
+                className={cn(
+                  "relative flex items-center justify-center w-full h-[54vh] overflow-hidden rounded-xl",
+                  zoom > 1 ? (isPanning ? "cursor-grabbing" : "cursor-grab") : "",
+                )}
+              >
                 {/* Left Arrow */}
                 {displayPhotos.length > 1 && (
                   <button
@@ -494,7 +527,7 @@ export function ProductPhotoViewerModal({
                       )
                     }
                     aria-label="Previous photo"
-                    className="absolute left-2 z-10 flex h-10 w-10 items-center justify-center rounded-full bg-black/50 text-white hover:bg-black/80 hover:scale-105 active:scale-95 transition-all shadow-lg backdrop-blur-xs cursor-pointer"
+                    className="absolute left-2 z-20 flex h-10 w-10 items-center justify-center rounded-full bg-black/50 text-white hover:bg-black/80 hover:scale-105 active:scale-95 transition-all shadow-lg backdrop-blur-xs cursor-pointer"
                   >
                     <ChevronLeftIcon className="h-6 w-6" />
                   </button>
@@ -504,7 +537,15 @@ export function ProductPhotoViewerModal({
                 <img
                   src={currentPhoto.url}
                   alt={`${stockCode || "Product"} photo ${currentIndex + 1}`}
-                  className="max-h-full max-w-full object-contain rounded-xl shadow-md border border-border/80"
+                  draggable={false}
+                  onDoubleClick={toggleDoubleClickZoom}
+                  style={{
+                    transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
+                  }}
+                  className={cn(
+                    "max-h-full max-w-full object-contain rounded-xl shadow-md border border-border/80 select-none",
+                    !isPanning && "transition-transform duration-150 ease-out",
+                  )}
                 />
 
                 {/* Right Arrow */}
@@ -517,11 +558,18 @@ export function ProductPhotoViewerModal({
                       )
                     }
                     aria-label="Next photo"
-                    className="absolute right-2 z-10 flex h-10 w-10 items-center justify-center rounded-full bg-black/50 text-white hover:bg-black/80 hover:scale-105 active:scale-95 transition-all shadow-lg backdrop-blur-xs cursor-pointer"
+                    className="absolute right-2 z-20 flex h-10 w-10 items-center justify-center rounded-full bg-black/50 text-white hover:bg-black/80 hover:scale-105 active:scale-95 transition-all shadow-lg backdrop-blur-xs cursor-pointer"
                   >
                     <ChevronRightIcon className="h-6 w-6" />
                   </button>
                 )}
+
+                <ImageZoomControls
+                  zoom={zoom}
+                  onZoomIn={zoomIn}
+                  onZoomOut={zoomOut}
+                  onReset={resetZoom}
+                />
               </div>
 
               {/* Thumbnail strip below */}

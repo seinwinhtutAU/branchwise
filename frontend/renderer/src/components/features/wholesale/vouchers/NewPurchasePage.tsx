@@ -933,11 +933,10 @@ export function NewPurchasePage({
         isOpen={photosModalOpen}
         onClose={() => setPhotosModalOpen(false)}
         stockCode="New Voucher"
-        photos={[...stagedPhotos].reverse().map((p, i) => ({
+        photos={[...stagedPhotos].reverse().map((p) => ({
           id: p.previewUrl,
           url: p.previewUrl,
           rawUrl: p.previewUrl,
-          isCover: i === 0,
         }))}
         onAddPhotos={(files) => {
           const added = files.map((file) => ({
@@ -951,13 +950,6 @@ export function NewPurchasePage({
             const target = prev.find((p) => p.previewUrl === photo.rawUrl);
             if (target) URL.revokeObjectURL(target.previewUrl);
             return prev.filter((p) => p.previewUrl !== photo.rawUrl);
-          });
-        }}
-        onSetCoverPhoto={(_idx, photo) => {
-          setStagedPhotos((prev) => {
-            const target = prev.find((p) => p.previewUrl === photo.rawUrl);
-            if (!target) return prev;
-            return [...prev.filter((p) => p.previewUrl !== photo.rawUrl), target];
           });
         }}
       />
