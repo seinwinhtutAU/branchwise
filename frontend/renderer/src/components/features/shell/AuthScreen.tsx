@@ -19,7 +19,6 @@ interface AuthScreenProps {
 const DEMO_ACCOUNTS = [
   { email: "admin@branchwise.app", label: "Admin" },
   { email: "wholesale@branchwise.app", label: "Wholesale" },
-  { email: "grocery@branchwise.app", label: "Grocery" },
   { email: "downtown@branchwise.dev", label: "Downtown" },
   { email: "central@branchwise.dev", label: "CentralStore" },
 ];

@@ -91,8 +91,20 @@ const DEMO_SETTINGS = {
   wholesale_profit: { kind: "percent", value: 15 },
 };
 
+function hasActiveMockSession(): boolean {
+  try {
+    const raw = window.localStorage.getItem("branchwise:session");
+    if (!raw) return false;
+    const parsed = JSON.parse(raw) as { access_token?: string };
+    return Boolean(parsed?.access_token?.startsWith("mock-jwt-token-"));
+  } catch {
+    return false;
+  }
+}
+
 export function setupDemoMock(): void {
   const originalFetch = window.fetch;
+  let isMockSession = hasActiveMockSession();
 
   window.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const urlStr = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
@@ -102,16 +114,23 @@ export function setupDemoMock(): void {
       return originalFetch(input, init);
     }
 
-    // Check if we have a real remote backend URL configured
+    // Try the real backend whenever one is configured (including localhost / 127.0.0.1),
+    // unless this browser session already fell back to offline mock login.
     const configuredApiUrl = (import.meta.env.VITE_API_BASE_URL || "").trim();
-    const hasLiveBackend = Boolean(configuredApiUrl && !configuredApiUrl.includes("your-backend") && !configuredApiUrl.includes("127.0.0.1") && !configuredApiUrl.includes("localhost"));
+    const targetsLocalBackend = urlStr.startsWith("http://127.0.0.1:") || urlStr.startsWith("http://localhost:");
+    const hasLiveBackend = Boolean(
+      !isMockSession &&
+      ((configuredApiUrl && !configuredApiUrl.includes("your-backend")) || targetsLocalBackend),
+    );
 
     if (hasLiveBackend) {
       try {
         const resp = await originalFetch(input, init);
-        return resp;
+        if (resp.status < 502) {
+          return resp;
+        }
       } catch {
-        // Fall back to Mock
+        // Fall back to Mock when the backend is unreachable or offline
       }
     }
 
@@ -144,6 +163,7 @@ export function setupDemoMock(): void {
         branch_id: email.includes("grocery") ? "b-grocery" : null,
         branch_name: email.includes("grocery") ? "Demo Grocery" : null,
       };
+      isMockSession = true;
       return json({
         access_token: "mock-jwt-token-" + currentUser.role,
         session: "mock-session-token",
@@ -152,6 +172,7 @@ export function setupDemoMock(): void {
     }
 
     if (path.includes("/api/auth/logout") || path.endsWith("/auth/logout")) {
+      isMockSession = false;
       currentUser = DEFAULT_USER;
       return json({ status: "ok" });
     }
@@ -243,11 +264,30 @@ export function setupDemoMock(): void {
       return json({ stock_code: "BW-0001" });
     }
 
+    if (path.includes("/api/wholesale/places/recent")) {
+      return json({
+        gates: ["Downtown Gate", "Market Street Gate"],
+        warehouses: ["Main Warehouse"],
+      });
+    }
+
+    if (path.includes("/api/dashboard/decisions")) {
+      const branchId = url.searchParams.get("branch_id") || "b-1";
+      const branch = DEMO_BRANCHES.find((b) => b.id === branchId) || DEMO_BRANCHES[0];
+      return json({
+        branch_id: branch.id,
+        branch_name: branch.name,
+        alerts: [],
+      });
+    }
+
     // 4. Retail Dashboard Overview & Summary
     if (path.includes("/api/dashboard/overview")) {
+      const branchId = url.searchParams.get("branch_id") || "b-1";
+      const branch = DEMO_BRANCHES.find((b) => b.id === branchId) || DEMO_BRANCHES[0];
       return json({
-        branch_id: "b-1",
-        branch_name: "Downtown Flagship",
+        branch_id: branch.id,
+        branch_name: branch.name,
         date_from: "2026-10-01",
         date_to: "2026-10-31",
         previous_date_from: "2026-09-01",
