@@ -107,7 +107,8 @@ ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
         // response does not have it.
         // v22: a v21 copy saved while the server was leaving `profit` out has none; drop it.
         // v23: supplier vouchers carry a whole-voucher discount (subtotal_amount, discount_*).
-        buster: "v23",
+        // v24: discard outdated demo dashboard responses from earlier releases.
+        buster: "v24",
       }}
     >
       <ToastProvider>

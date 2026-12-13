@@ -1429,7 +1429,7 @@ function App(): React.JSX.Element {
           render error unmounts everything and leaves a blank white screen, which is
           neither readable nor debuggable. Keyed on the section so navigating away
           clears it. */}
-        <ErrorBoundary key={selectedWholesaleBranch} resetKey={section} label={SECTION_TITLES[section]}>
+        <ErrorBoundary key={`${selectedWholesaleBranch}:${section}`} resetKey={section} label={SECTION_TITLES[section]}>
           <Suspense
             fallback={
               <div className="flex items-center justify-center py-24">

@@ -37,4 +37,20 @@ describe("demo sessions", () => {
     expect(user.email).toBe("central@branchwise.dev");
     expect(realFetch).not.toHaveBeenCalled();
   });
+
+  it("serves the dashboard, retail records and demo user contracts", async () => {
+    const { startDemoSession } = await import("./demoMock");
+    startDemoSession("admin@branchwise.app");
+    const get = async (path: string) => (await window.fetch(`https://backend.test/api/${path}`)).json();
+    const summary = await get("dashboard/all-summary");
+    expect(summary.kpis.net_revenue).toBeGreaterThan(0);
+    expect(summary.monthly_trend).toHaveLength(4);
+    const overview = await get("data-overview");
+    expect(overview.rows.length).toBeGreaterThan(0);
+    expect(overview.total).toBe(overview.rows.length);
+    expect((await get("users")).map((user: { email: string }) => user.email)).toContain("admin@branchwise.app");
+    const write = await window.fetch("https://backend.test/api/users", { method: "POST" });
+    expect(write.status).toBe(403);
+    expect(realFetch).not.toHaveBeenCalled();
+  });
 });

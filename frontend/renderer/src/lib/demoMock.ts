@@ -147,8 +147,7 @@ export function setupDemoMock(): void {
         headers: { "Content-Type": "application/json" },
       });
 
-    const _method = (init?.method || "GET").toUpperCase();
-    void _method;
+    const _method = (init?.method || (input instanceof Request ? input.method : "GET")).toUpperCase();
     const url = new URL(urlStr, window.location.origin);
     const path = url.pathname;
 
@@ -167,6 +166,10 @@ export function setupDemoMock(): void {
       return json(currentUser);
     }
 
+    if (_method !== "GET" && !path.startsWith("/api/chat")) {
+      return json({ detail: "Demo mode is read-only." }, 403);
+    }
+
     // 2. Health & Heartbeats
     if (path.includes("/api/health")) {
       return json({ status: "ok", database: "ok" });
@@ -174,7 +177,9 @@ export function setupDemoMock(): void {
 
     // 3. Branches & Settings
     if (path.includes("/api/branches")) {
-      return json(DEMO_BRANCHES);
+      return json(url.searchParams.get("kind") === "all"
+        ? [...DEMO_BRANCHES, { id: "b-wh", name: "Central Distribution Warehouse" }]
+        : DEMO_BRANCHES);
     }
 
     if (path.includes("/api/settings/theme")) {
@@ -363,43 +368,67 @@ export function setupDemoMock(): void {
       });
     }
 
-    if (path.includes("/api/dashboard/all-summary") || path.includes("/api/dashboard/summary")) {
-      return json({
-        total_revenue: { value: 48500000, previous_value: 41200000, delta_pct: 17.7 },
-        total_profit: { value: 14200000, previous_value: 12100000, delta_pct: 17.3 },
-        branches: [
-          { branch_id: "b-1", branch_name: "Downtown Flagship", revenue: 21500000, profit: 6450000, margin_pct: 30.0 },
-          { branch_id: "b-2", branch_name: "CentralStore", revenue: 14200000, profit: 4118000, margin_pct: 29.0 },
-          { branch_id: "b-3", branch_name: "BranchAlpha", revenue: 8300000, profit: 2407000, margin_pct: 29.0 },
-          { branch_id: "b-4", branch_name: "WestMall", revenue: 4500000, profit: 1225000, margin_pct: 27.2 },
-        ],
-      });
+    if (path === "/api/users") {
+      if (_method !== "GET") return json({ detail: "Demo accounts are read-only." }, 403);
+      return json(Object.values(DEMO_USERS).filter((user) => user.role !== "grocery"));
+    }
+    if (path.startsWith("/api/users/")) {
+      return json({ detail: "Demo accounts are read-only." }, 403);
     }
 
-    if (path.includes("/api/dashboard/all-revenue") || path.includes("/api/dashboard/revenue")) {
-      return json({
-        net_revenue: { value: 48500000, previous_value: 41200000, delta_pct: 17.7 },
-        total_orders: { value: 1240, previous_value: 1086, delta_pct: 14.2 },
-        average_basket: { value: 39112, previous_value: 37937, delta_pct: 3.1 },
-        timeline: [
-          { date: "2026-10-25", revenue: 6400000, orders: 164 },
-          { date: "2026-10-26", revenue: 5900000, orders: 152 },
-          { date: "2026-10-27", revenue: 6800000, orders: 178 },
-          { date: "2026-10-28", revenue: 7200000, orders: 185 },
-          { date: "2026-10-29", revenue: 6900000, orders: 176 },
-          { date: "2026-10-30", revenue: 7800000, orders: 195 },
-          { date: "2026-10-31", revenue: 7500000, orders: 190 },
-        ],
+    const branchId = url.searchParams.get("branch_id") || "b-1";
+    const branch = DEMO_BRANCHES.find((item) => item.id === branchId) || DEMO_BRANCHES[0];
+    const dateFrom = url.searchParams.get("date_from") || "2026-10-01";
+    const dateTo = url.searchParams.get("date_to") || "2026-10-31";
+    const common = { branch_id: branch.id, branch_name: branch.name, period: "demo", date_from: dateFrom, date_to: dateTo, as_of: dateTo };
+    const kpis = { net_revenue: 48500000, gross_profit: 14200000, profit_margin_pct: 29.3, transaction_count: 1240, avg_sale: 39112, quantity_sold: 1830, selling_sku_count: 148, dead_stock_count: 18, active_stock_count: 282, total_products_count: 300, dead_stock_pct: 6 };
+    const products = [
+      { stock_code: "BW-1001", description: "Classic sneaker", qty: 240, net_revenue: 7200000, avg_selling_price: 30000 },
+      { stock_code: "BW-1002", description: "Everyday sandal", qty: 180, net_revenue: 4500000, avg_selling_price: 25000 },
+    ];
+    const kpi = (value: number) => ({ value, previous_value: value / 1.1, delta_pct: 10 });
+    if (path === "/api/dashboard/all-summary") {
+      return json({ ...common, branch_name: "All branches", kpis,
+        branches: DEMO_BRANCHES.map((item, i) => ({ branch_id: item.id, branch_name: item.name, sales: [21500000, 14200000, 8300000, 4500000][i], growth_pct: 10, profit: [6450000, 4118000, 2407000, 1225000][i], margin_pct: 29, pairs_sold: [650, 510, 390, 280][i], avg_transaction: 39112, inventory_value: 12000000 })),
+        monthly_trend: DEMO_BRANCHES.map((item, i) => ({ branch_id: item.id, branch_name: item.name, monthly: Array.from({ length: 12 }, (_, month) => (i + 1) * (month + 5) * 100000) })),
       });
+    }
+    if (path === "/api/dashboard/summary") {
+      return json({ ...common, kpis, category_revenue: [{ category: "Footwear", net_revenue: 30000000, share_pct: 61.9 }, { category: "Accessories", net_revenue: 18500000, share_pct: 38.1 }],
+        inventory_condition: { dead_stock_count: 18, active_stock_count: 282, total_products_count: 300, dead_stock_pct: 6, risk_alert: "18 products need attention." },
+        customer_demand: { summary: "Afternoons are the busiest period.", peak_period: "14:00–15:00", peak_hour_desc: "Peak activity is in the afternoon.", busiest_hour: null, hourly: [{ hour: "14:00", count: 120, net_revenue: 4500000 }], footfall_heatmap: [] }, top_products: products });
+    }
+    if (path === "/api/dashboard/all-revenue" || path === "/api/dashboard/revenue") {
+      const revenue = kpi(48500000), quantity = kpi(1830), transactions = kpi(1240);
+      const year = new Date().getFullYear();
+      return json({ ...common, net_revenue: revenue, transaction_count: transactions, avg_basket: kpi(39112), quantity_sold: quantity,
+        trend: [{ date: dateFrom, net_revenue: 48500000 }], top_products: products, heatmap: [],
+        sales_performance: { current_year: year, previous_year: year - 1, kpis: { revenue, quantity, transactions, revenue_per_pair: kpi(26502) }, monthly: [] } });
+    }
+    if (path === "/api/dashboard/cost" || path === "/api/dashboard/all-cost") {
+      return json({ ...common, estimated_cogs: kpi(34300000), estimated_gross_margin_pct: kpi(29.3), estimated_margin_per_basket: kpi(11452),
+        profit_breakdown: { revenue: 48500000, cost_of_goods: 34300000, gross_profit: 14200000, gross_margin_pct: 29.3, salary: { value: 2000000, complete: true, missing: [] }, daily_usage: { value: 500000, complete: true, days_missing: 0, days_expected: 1 }, operating_cost: 2500000, complete: true, reasons: [], net_profit: { value: 11700000, margin_pct: 24.1, per_transaction: 9435, previous_value: 10500000, delta_pct: 11.4 } }, trend: [], products: [] });
+    }
+    if (path === "/api/dashboard/customer" || path === "/api/dashboard/all-customer") {
+      return json({ ...common, total_transactions: kpi(1240), conversion_rate: { value: null, previous_value: null, delta_pct: null }, busiest_hour: null, footfall_heatmap: [], transaction_count_trend: [{ date: dateFrom, transaction_count: 1240 }], items_per_basket_histogram: [{ items: 1, count: 650 }, { items: 2, count: 420 }, { items: 3, count: 170 }] });
+    }
+    if (path === "/api/dashboard/inventory" || path === "/api/dashboard/all-inventory") {
+      return json({ ...common, sku_count: 300, critical_count: 3, low_count: 8, watch_count: 12, estimated_stock_value: 65000000, potential_sale_value: 92000000, dead_stock_count: 18, stock_qty_by_category: [{ category: "Footwear", qty: 920 }, { category: "Accessories", qty: 310 }], low_stock_items: [], dead_stock_items: [] });
     }
 
     // 5. Retail Sales, Inventory & Purchases
-    if (path.includes("/api/sales")) {
-      return json({
-        total: 1240,
-        page: 1,
-        page_size: 20,
-        items: [
+    if (path === "/api/inventory" || path === "/api/purchases") {
+      const rows = path === "/api/inventory"
+        ? [
+            { Branch: "Downtown Flagship", Snapshot_At: "2026-10-31T17:00:00", StockCode: "SH-901-BLK", Description: "Classic Leather Loafer (Black / 42)", Group: "Footwear", On_Hand_Qty: 42, Buying_Price: 31000, Selling_Price: 45000, Location: "Downtown Flagship" },
+            { Branch: "CentralStore", Snapshot_At: "2026-10-31T17:00:00", StockCode: "SN-108-WHT", Description: "Lightweight Runner (White / 39)", Group: "Footwear", On_Hand_Qty: 28, Buying_Price: 26500, Selling_Price: 38000, Location: "CentralStore" },
+          ]
+        : [{ Branch: "Downtown Flagship", PurchaseNumber: "PO-2609-012", Date: "2026-10-20", StockCode: "SH-901-BLK", Description: "Classic Leather Loafer (Black / 42)", Quantity: 60, UOM: "pair", Buying_Price: 31000, Location: "Downtown Flagship" }];
+      const filtered = rows.filter((row) => !url.searchParams.get("branch") || row.Branch === url.searchParams.get("branch"));
+      return json({ rows: filtered, total: filtered.length, facets: {} });
+    }
+    if (path === "/api/sales" || path === "/api/data-overview") {
+      const rows = [
           {
             Branch: "Downtown Flagship",
             Date: "2026-10-31",
@@ -466,13 +495,15 @@ export function setupDemoMock(): void {
             Profit: 11500,
             Profit_Margin_Pct: 30.2,
           },
-        ],
-      });
+        ];
+      const filtered = rows.filter((row) => !url.searchParams.get("branch") || row.Branch === url.searchParams.get("branch"));
+      return json({ rows: filtered.map((row) => ({ ...row, Group: "Footwear", profit: row.Profit, profit_margin_pct: row.Profit_Margin_Pct })), total: filtered.length, groups: ["Footwear"], branches: DEMO_BRANCHES.map((item) => item.name), facets: {} });
     }
 
     // 6. Warnings & Alerts
     if (path.includes("/api/warnings")) {
       return json({
+        sections: [],
         inventory_mismatch_count: 0,
         sale_numeric_issues: 0,
         purchase_numeric_issues: 0,
