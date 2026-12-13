@@ -6,6 +6,8 @@
  * datasets so the entire platform is 100% interactive and functional out-of-the-box.
  */
 
+import type { Session } from "./auth";
+
 interface MockUser {
   id: string;
   email: string;
@@ -91,20 +93,42 @@ const DEMO_SETTINGS = {
   wholesale_profit: { kind: "percent", value: 15 },
 };
 
-function hasActiveMockSession(): boolean {
+function restoreMockUser(): MockUser | null {
   try {
     const raw = window.localStorage.getItem("branchwise:session");
-    if (!raw) return false;
-    const parsed = JSON.parse(raw) as { access_token?: string };
-    return Boolean(parsed?.access_token?.startsWith("mock-jwt-token-"));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Session;
+    return parsed.access_token?.startsWith("mock-jwt-token-")
+      ? DEMO_USERS[parsed.user?.email] ?? null
+      : null;
   } catch {
-    return false;
+    return null;
   }
+}
+
+let isMockSession = false;
+
+export function startDemoSession(email: string): Session {
+  const user = DEMO_USERS[email];
+  if (!user) throw new Error("Unknown demo account");
+  currentUser = user;
+  isMockSession = true;
+  const session: Session = {
+    access_token: `mock-jwt-token-${user.role}`,
+    session: "mock-session-token",
+    user: { id: user.id, email: user.email, name: user.name },
+  };
+  try { window.localStorage.setItem("branchwise:session", JSON.stringify(session)); } catch { /* Session works until reload. */ }
+  return session;
 }
 
 export function setupDemoMock(): void {
   const originalFetch = window.fetch;
-  let isMockSession = hasActiveMockSession();
+  const restoredUser = restoreMockUser();
+  if (restoredUser) {
+    currentUser = restoredUser;
+    isMockSession = true;
+  }
 
   window.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const urlStr = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
@@ -114,25 +138,7 @@ export function setupDemoMock(): void {
       return originalFetch(input, init);
     }
 
-    // Try the real backend whenever one is configured (including localhost / 127.0.0.1),
-    // unless this browser session already fell back to offline mock login.
-    const configuredApiUrl = (import.meta.env.VITE_API_BASE_URL || "").trim();
-    const targetsLocalBackend = urlStr.startsWith("http://127.0.0.1:") || urlStr.startsWith("http://localhost:");
-    const hasLiveBackend = Boolean(
-      !isMockSession &&
-      ((configuredApiUrl && !configuredApiUrl.includes("your-backend")) || targetsLocalBackend),
-    );
-
-    if (hasLiveBackend) {
-      try {
-        const resp = await originalFetch(input, init);
-        if (resp.status < 502) {
-          return resp;
-        }
-      } catch {
-        // Fall back to Mock when the backend is unreachable or offline
-      }
-    }
+    if (!isMockSession) return originalFetch(input, init);
 
     // Mock response helper
     const json = (data: unknown, status = 200) =>
@@ -147,30 +153,6 @@ export function setupDemoMock(): void {
     const path = url.pathname;
 
     // 1. Auth & Me
-    if (path.includes("/api/auth/login") || path.endsWith("/auth/login")) {
-      let email = "admin@branchwise.app";
-      try {
-        if (init?.body) {
-          const body = JSON.parse(init.body as string);
-          if (body.email) email = body.email;
-        }
-      } catch {}
-      currentUser = DEMO_USERS[email] || {
-        id: "usr-custom",
-        email: email,
-        name: email.split("@")[0] || "Demo User",
-        role: email.includes("wholesale") ? "wholesale" : email.includes("grocery") ? "grocery" : "admin",
-        branch_id: email.includes("grocery") ? "b-grocery" : null,
-        branch_name: email.includes("grocery") ? "Demo Grocery" : null,
-      };
-      isMockSession = true;
-      return json({
-        access_token: "mock-jwt-token-" + currentUser.role,
-        session: "mock-session-token",
-        user: { id: currentUser.id, email: currentUser.email, name: currentUser.name },
-      });
-    }
-
     if (path.includes("/api/auth/logout") || path.endsWith("/auth/logout")) {
       isMockSession = false;
       currentUser = DEFAULT_USER;

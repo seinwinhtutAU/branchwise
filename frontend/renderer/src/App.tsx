@@ -47,6 +47,7 @@ import {
 } from "@renderer/lib/navigation";
 import { useToast } from "@renderer/lib/useToast";
 import { AuthScreen } from "@renderer/components/features/shell/AuthScreen";
+import { startDemoSession } from "@renderer/lib/demoMock";
 import {
   AppShell,
   WHOLESALE_BRANCH_VALUE,
@@ -335,7 +336,6 @@ const WORKSPACE_SECTION_IDS: Record<Workspace, Set<string>> = {
 // sign-in if they actually live in Wholesale.
 // The password every seeded account shares in development.
 // Eight characters because Neon Auth refuses anything shorter.
-const DEV_PASSWORD = import.meta.env.DEV ? "12345678" : "";
 
 const SECTION_TITLES: Record<Section, string> = {
   dashboard: "Dashboard",
@@ -1142,9 +1142,12 @@ function App(): React.JSX.Element {
   }
 
   async function handleDemoLogin(demoEmail: string): Promise<void> {
-    if (!import.meta.env.DEV || !DEV_PASSWORD) return;
     try {
-      setSession(await signIn(demoEmail, DEV_PASSWORD));
+      clearQueryCache();
+      clearLastKnown();
+      clearDataVersionToken();
+      clearWholesaleVersionToken();
+      setSession(startDemoSession(demoEmail));
     } catch (error) {
       showToast(
         "error",
@@ -1303,7 +1306,7 @@ function App(): React.JSX.Element {
         onSubmit={handleSubmit}
         submitting={submitting}
         onDemoLogin={handleDemoLogin}
-        showDemoLogins={import.meta.env.DEV}
+        showDemoLogins
       />
     );
   }

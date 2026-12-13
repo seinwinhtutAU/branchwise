@@ -133,6 +133,9 @@ export function AuthScreen({
                 <p className="text-xs font-medium text-text-muted uppercase tracking-wide mb-2">
                   Demo accounts
                 </p>
+                <p className="text-xs text-text-muted mb-3">
+                  Explore with simulated data. Changes are not saved.
+                </p>
                 <div className="flex flex-wrap gap-2">
                   {DEMO_ACCOUNTS.map((account) => (
                     <button
